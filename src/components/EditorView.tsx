@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Cloud,
   Download,
   FilePlus2,
@@ -62,6 +63,7 @@ export const EditorView: React.FC = () => {
     recording,
     syncStatus,
     driveAccessToken,
+    selectionClipboard,
     historyVersion,
     setView,
     openNotebook,
@@ -73,6 +75,8 @@ export const EditorView: React.FC = () => {
     setPresentationMode,
     setModal,
     addPage,
+    pasteClipboardAt,
+    clearSelectionClipboard,
     undo,
     redo,
     canUndo,
@@ -90,6 +94,8 @@ export const EditorView: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const programmaticScrollRef = useRef(false);
+  const [goToOpen, setGoToOpen] = useState(false);
+  const [goToValue, setGoToValue] = useState('');
 
   const notebook = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const pageIndex = notebook ? Math.max(0, notebook.pages.findIndex((p) => p.id === activePageId)) : 0;
@@ -107,7 +113,7 @@ export const EditorView: React.FC = () => {
     }
   }, [isPortrait, effectiveDock, notebook?.id]);
 
-  // Track which page is centered in view while scrolling continuously up & down
+  // Track which page crosses the viewport midpoint (fires ONCE per page instead of 4x mid-scroll!)
   useEffect(() => {
     const root = scrollContainerRef.current;
     if (!root || !notebook || notebook.type === 'whiteboard') return;
@@ -115,21 +121,20 @@ export const EditorView: React.FC = () => {
     const observer = new IntersectionObserver(
       (entries) => {
         if (programmaticScrollRef.current) return;
-        let bestId: string | null = null;
-        let bestRatio = 0;
         for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
-            bestRatio = entry.intersectionRatio;
-            bestId = (entry.target as HTMLElement).dataset.pageId ?? null;
+          if (entry.isIntersecting) {
+            const id = (entry.target as HTMLElement).dataset.pageId ?? null;
+            if (id && id !== useAppStore.getState().activePageId) {
+              setActivePage(id);
+            }
+            break;
           }
-        }
-        if (bestId && bestId !== useAppStore.getState().activePageId) {
-          setActivePage(bestId);
         }
       },
       {
         root,
-        threshold: [0.2, 0.4, 0.6, 0.8],
+        rootMargin: '-45% 0px -45% 0px',
+        threshold: 0,
       }
     );
 
@@ -158,15 +163,20 @@ export const EditorView: React.FC = () => {
   const undoEnabled = historyVersion >= 0 && canUndo();
   const redoEnabled = historyVersion >= 0 && canRedo();
 
-  const scrollToPage = (targetPageId: string) => {
-    setActivePage(targetPageId);
+  const scrollToPage = (targetPageId: string, preserveSelection = false) => {
+    const targetIdx = notebook.pages.findIndex((p) => p.id === targetPageId);
+    const farJump = targetIdx >= 0 && Math.abs(targetIdx - pageIndex) > 3;
+    if (!preserveSelection) {
+      setActivePage(targetPageId);
+    }
     const el = pageRefs.current.get(targetPageId);
     if (!el) return;
     programmaticScrollRef.current = true;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // Instant scroll for long PDF jumps avoids rendering dozens of intermediate pages!
+    el.scrollIntoView({ behavior: farJump ? 'auto' : 'smooth', block: 'start' });
     setTimeout(() => {
       programmaticScrollRef.current = false;
-    }, 650);
+    }, farJump ? 180 : 650);
   };
 
   const jumpToPdfPage = (pdfPageNumber: number) => {
@@ -413,16 +423,18 @@ export const EditorView: React.FC = () => {
                 const swapRot = p.rotation === 90 || p.rotation === 270;
                 const boxW = (swapRot ? p.height : p.width) * editorZoom;
                 const boxH = (swapRot ? p.width : p.height) * editorZoom;
-                // Keep heavy multi-canvas stages mounted within ±3 pages of the active page so huge PDFs stay silky fast on iPad
+                // Tighter window for PDFs (±1 = max 3 pages in GPU RAM) keeps scrolling silky smooth on iPad!
+                const mountRadius = notebook.type === 'pdf' ? 1 : 2;
                 const shouldMountCanvas =
                   notebook.type === 'whiteboard' ||
-                  notebook.pages.length <= 10 ||
-                  Math.abs(idx - pageIndex) <= 3;
+                  notebook.pages.length <= 4 ||
+                  Math.abs(idx - pageIndex) <= mountRadius;
 
                 return (
                   <div
                     key={p.id}
                     data-page-id={p.id}
+                    style={{ contain: 'layout style' }}
                     ref={(el) => {
                       if (el) pageRefs.current.set(p.id, el);
                       else pageRefs.current.delete(p.id);
@@ -435,7 +447,7 @@ export const EditorView: React.FC = () => {
                         width: `${boxW}px`,
                         height: `${boxH}px`,
                       }}
-                      className={`relative transition-shadow ${
+                      className={`relative ${
                         isActive ? 'ring-2 ring-studio-accent/25 rounded-sm' : ''
                       }`}
                     >
@@ -447,6 +459,7 @@ export const EditorView: React.FC = () => {
                           zoom={editorZoom}
                           onActivatePage={() => setActivePage(p.id)}
                           onJumpToPdfPage={jumpToPdfPage}
+                          onJumpToPage={scrollToPage}
                         />
                       ) : (
                         <div
@@ -496,55 +509,131 @@ export const EditorView: React.FC = () => {
           {/* Close-up Zoom Writing Window */}
           {!presentationMode && <ZoomWindow page={page} pdfAssetKey={notebook.pdfAssetKey} />}
 
-          {/* Quiet Floating Bottom Status Pill */}
+          {/* Quick Floating Paste Pill whenever clipboard has copied/cut items (paste across ANY page in 1 tap!) */}
+          {!presentationMode && selectionClipboard && (
+            <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-studio-accent text-white shadow-popover text-xs font-semibold animate-popover-content">
+              <button
+                type="button"
+                onClick={() => void pasteClipboardAt(page.width / 2, Math.min(page.height - 120, 260))}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded-full hover:bg-white/15 transition"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>
+                  Paste ({selectionClipboard.strokes.length + selectionClipboard.shapes.length + selectionClipboard.texts.length + selectionClipboard.images.length + selectionClipboard.tapes.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={clearSelectionClipboard}
+                className="p-1 rounded-full hover:bg-white/15 transition"
+                title="Clear clipboard"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Quiet Floating Bottom Status Pill with Go to Page popover */}
           {!presentationMode && settings.showStatusPill && !settings.showZoomWindow && (
-            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 glass-panel border border-black/10 dark:border-white/12 rounded-full px-2 py-1 shadow-toolbar flex items-center gap-1.5 text-xs">
-              <button
-                onClick={() => {
-                  if (pageIndex > 0) scrollToPage(notebook.pages[pageIndex - 1].id);
-                }}
-                disabled={pageIndex === 0}
-                className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setInspectorTab('pages')}
-                className="px-2 font-semibold tabular-nums hover:text-studio-accent"
-                title="View page thumbnails"
-              >
-                {notebook.type === 'whiteboard'
-                  ? 'Infinite Board'
-                  : `Page ${pageIndex + 1} / ${notebook.pages.length}`}
-              </button>
-              <button
-                onClick={() => {
-                  if (pageIndex < notebook.pages.length - 1) scrollToPage(notebook.pages[pageIndex + 1].id);
-                }}
-                disabled={pageIndex >= notebook.pages.length - 1}
-                className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              {notebook.type !== 'whiteboard' && (
+            <div className={`absolute bottom-3 left-1/2 -translate-x-1/2 ${goToOpen ? 'z-[70]' : 'z-20'}`}>
+              {goToOpen && notebook.type !== 'whiteboard' && (
                 <>
-                  <div className="w-px h-4 bg-black/10 dark:bg-white/12" />
-                  <button
-                    onClick={() => {
-                      addPage(page.id);
-                      setTimeout(() => {
-                        const updatedNb = useAppStore.getState().notebooks.find((n) => n.id === notebook.id);
-                        const activeId = useAppStore.getState().activePageId;
-                        if (updatedNb && activeId) scrollToPage(activeId);
-                      }, 80);
-                    }}
-                    className="px-2 py-0.5 rounded-full hover:bg-black/6 dark:hover:bg-white/10 font-semibold flex items-center gap-1 text-studio-accent"
-                    title="Add page after current"
-                  >
-                    <FilePlus2 className="w-3.5 h-3.5" /> Add
-                  </button>
+                  <div className="fixed inset-0 z-10" onClick={() => setGoToOpen(false)} />
+                  <div className="relative z-20 mb-2 mx-auto w-56 p-2.5 rounded-2xl glass-panel border border-black/12 dark:border-white/15 shadow-popover space-y-2 animate-popover-content">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const num = Number.parseInt(goToValue, 10);
+                        if (Number.isFinite(num) && num >= 1 && num <= notebook.pages.length) {
+                          scrollToPage(notebook.pages[num - 1].id);
+                          setGoToOpen(false);
+                          setGoToValue('');
+                        }
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        autoFocus
+                        type="number"
+                        min={1}
+                        max={notebook.pages.length}
+                        value={goToValue}
+                        onChange={(e) => setGoToValue(e.target.value)}
+                        placeholder={`Page 1–${notebook.pages.length}`}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-studio-elevated border border-black/12 dark:border-white/15 text-xs outline-none focus:ring-2 focus:ring-studio-accent"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-lg bg-studio-accent text-white text-xs font-semibold"
+                      >
+                        Go
+                      </button>
+                    </form>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGoToOpen(false);
+                        setInspectorTab('pages');
+                      }}
+                      className="w-full py-1 rounded-lg text-[11px] font-medium text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
+                    >
+                      Open Page Thumbnails
+                    </button>
+                  </div>
                 </>
               )}
+              <div className="glass-panel border border-black/10 dark:border-white/12 rounded-full px-2 py-1 shadow-toolbar flex items-center gap-1.5 text-xs">
+                <button
+                  onClick={() => {
+                    if (pageIndex > 0) scrollToPage(notebook.pages[pageIndex - 1].id);
+                  }}
+                  disabled={pageIndex === 0}
+                  className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => {
+                    if (notebook.type === 'whiteboard') return;
+                    setGoToValue(String(pageIndex + 1));
+                    setGoToOpen((v) => !v);
+                  }}
+                  className="px-2 font-semibold tabular-nums hover:text-studio-accent"
+                  title="Tap to go to a specific page"
+                >
+                  {notebook.type === 'whiteboard'
+                    ? 'Infinite Board'
+                    : `Page ${pageIndex + 1} / ${notebook.pages.length}`}
+                </button>
+                <button
+                  onClick={() => {
+                    if (pageIndex < notebook.pages.length - 1) scrollToPage(notebook.pages[pageIndex + 1].id);
+                  }}
+                  disabled={pageIndex >= notebook.pages.length - 1}
+                  className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                {notebook.type !== 'whiteboard' && (
+                  <>
+                    <div className="w-px h-4 bg-black/10 dark:bg-white/12" />
+                    <button
+                      onClick={() => {
+                        addPage(page.id);
+                        setTimeout(() => {
+                          const updatedNb = useAppStore.getState().notebooks.find((n) => n.id === notebook.id);
+                          const activeId = useAppStore.getState().activePageId;
+                          if (updatedNb && activeId) scrollToPage(activeId);
+                        }, 80);
+                      }}
+                      className="px-2 py-0.5 rounded-full hover:bg-black/6 dark:hover:bg-white/10 font-semibold flex items-center gap-1 text-studio-accent"
+                      title="Add page after current"
+                    >
+                      <FilePlus2 className="w-3.5 h-3.5" /> Add
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>

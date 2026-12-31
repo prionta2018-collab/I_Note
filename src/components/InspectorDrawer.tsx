@@ -135,6 +135,20 @@ const PagesTab: React.FC<{
     updatePageStyle,
   } = useAppStore();
 
+  const [jumpInput, setJumpInput] = useState('');
+
+  const handleGoToPage = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number.parseInt(jumpInput, 10);
+    if (!Number.isFinite(num) || num < 1 || num > notebook.pages.length) return;
+    const target = notebook.pages[num - 1];
+    if (target) {
+      if (onJumpToPage) onJumpToPage(target.id);
+      else setActivePage(target.id);
+    }
+    setJumpInput('');
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -148,6 +162,26 @@ const PagesTab: React.FC<{
           <Plus className="w-3.5 h-3.5" /> Add Page
         </button>
       </div>
+
+      {notebook.pages.length > 1 && (
+        <form onSubmit={handleGoToPage} className="flex items-center gap-1.5">
+          <input
+            type="number"
+            min={1}
+            max={notebook.pages.length}
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+            placeholder={`Go to page (1–${notebook.pages.length})…`}
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 outline-none focus:ring-2 focus:ring-studio-accent"
+          />
+          <button
+            type="submit"
+            className="px-3 py-1.5 rounded-lg bg-studio-accent text-white text-xs font-semibold shrink-0"
+          >
+            Go
+          </button>
+        </form>
+      )}
 
       {/* Current Page Template & Color */}
       <div className="p-3 rounded-xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-2.5">

@@ -9,6 +9,24 @@ import { storage } from './storage';
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 const loadedPdfCache = new Map<string, pdfjsLib.PDFDocumentProxy>();
+const renderedPageCache = new Map<string, HTMLCanvasElement>();
+const pageLinksCache = new Map<string, PdfLinkRect[]>();
+const MAX_RENDERED_CACHE = 18;
+
+function putRenderedCache(key: string, canvas: HTMLCanvasElement) {
+  if (renderedPageCache.has(key)) renderedPageCache.delete(key);
+  renderedPageCache.set(key, canvas);
+  while (renderedPageCache.size > MAX_RENDERED_CACHE) {
+    const oldest = renderedPageCache.keys().next().value;
+    if (!oldest) break;
+    const oldCanvas = renderedPageCache.get(oldest);
+    if (oldCanvas) {
+      oldCanvas.width = 0;
+      oldCanvas.height = 0;
+    }
+    renderedPageCache.delete(oldest);
+  }
+}
 
 export async function loadPdfDocument(assetKey: string, data: ArrayBuffer | Uint8Array): Promise<pdfjsLib.PDFDocumentProxy> {
   const existing = loadedPdfCache.get(assetKey);
@@ -33,9 +51,17 @@ export function clearPdfCache(assetKey?: string) {
   if (assetKey) {
     loadedPdfCache.get(assetKey)?.destroy();
     loadedPdfCache.delete(assetKey);
+    for (const k of Array.from(renderedPageCache.keys())) {
+      if (k.startsWith(`${assetKey}|`)) renderedPageCache.delete(k);
+    }
+    for (const k of Array.from(pageLinksCache.keys())) {
+      if (k.startsWith(`${assetKey}|`)) pageLinksCache.delete(k);
+    }
   } else {
     loadedPdfCache.forEach((doc) => doc.destroy());
     loadedPdfCache.clear();
+    renderedPageCache.clear();
+    pageLinksCache.clear();
   }
 }
 
@@ -77,8 +103,13 @@ export async function extractPdfOutline(doc: pdfjsLib.PDFDocumentProxy): Promise
 
 export async function extractPdfPageLinks(
   doc: pdfjsLib.PDFDocumentProxy,
-  pageNumber: number
+  pageNumber: number,
+  cacheKey?: string
 ): Promise<PdfLinkRect[]> {
+  if (cacheKey) {
+    const cached = pageLinksCache.get(`${cacheKey}|${pageNumber}`);
+    if (cached) return cached;
+  }
   try {
     const page = await doc.getPage(pageNumber);
     const viewport = page.getViewport({ scale: 1 });
@@ -102,6 +133,7 @@ export async function extractPdfPageLinks(
         }
       }
     }
+    if (cacheKey) pageLinksCache.set(`${cacheKey}|${pageNumber}`, links);
     return links;
   } catch {
     return [];
@@ -114,24 +146,76 @@ export async function renderPdfPageToCanvas(
   targetCanvas: HTMLCanvasElement,
   targetWidth: number,
   targetHeight: number,
-  dpr: number
+  dpr: number,
+  options?: { cacheKey?: string; signal?: AbortSignal }
 ) {
+  const bucketDpr = dpr <= 1.15 ? 1 : dpr <= 1.65 ? 1.5 : 2;
+  const cacheId = options?.cacheKey ? `${options.cacheKey}|${pageNumber}|${targetWidth}x${targetHeight}|${bucketDpr}` : null;
+
+  if (cacheId) {
+    const hit = renderedPageCache.get(cacheId);
+    if (hit) {
+      // Refresh LRU order & blit instantaneously in 0ms!
+      renderedPageCache.delete(cacheId);
+      renderedPageCache.set(cacheId, hit);
+      const ctx = targetCanvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+        ctx.drawImage(hit, 0, 0, targetCanvas.width, targetCanvas.height);
+      }
+      return;
+    }
+  }
+
+  if (options?.signal?.aborted) return;
+
   const page = await doc.getPage(pageNumber);
+  if (options?.signal?.aborted) return;
+
   const baseVp = page.getViewport({ scale: 1 });
-  const scaleX = (targetWidth * dpr) / baseVp.width;
-  const scaleY = (targetHeight * dpr) / baseVp.height;
+  const scaleX = (targetWidth * bucketDpr) / baseVp.width;
+  const scaleY = (targetHeight * bucketDpr) / baseVp.height;
   const scale = Math.min(scaleX, scaleY);
   const vp = page.getViewport({ scale });
 
-  const ctx = targetCanvas.getContext('2d');
-  if (!ctx) return;
+  const off = document.createElement('canvas');
+  off.width = Math.max(1, Math.round(targetWidth * bucketDpr));
+  off.height = Math.max(1, Math.round(targetHeight * bucketDpr));
+  const octx = off.getContext('2d');
+  if (!octx) return;
 
-  ctx.save();
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
-  const renderTask = page.render({ canvasContext: ctx, viewport: vp });
-  await renderTask.promise;
-  ctx.restore();
+  octx.fillStyle = '#FFFFFF';
+  octx.fillRect(0, 0, off.width, off.height);
+
+  const renderTask = page.render({ canvasContext: octx, viewport: vp });
+  const onAbort = () => {
+    try {
+      renderTask.cancel();
+    } catch {
+      // ignore cancellation race
+    }
+  };
+  options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await renderTask.promise;
+  } catch (err) {
+    if (options?.signal?.aborted || (err as { name?: string })?.name === 'RenderingCancelledException') {
+      return;
+    }
+    throw err;
+  } finally {
+    options?.signal?.removeEventListener('abort', onAbort);
+  }
+
+  if (options?.signal?.aborted) return;
+
+  if (cacheId) putRenderedCache(cacheId, off);
+  const ctx = targetCanvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+    ctx.drawImage(off, 0, 0, targetCanvas.width, targetCanvas.height);
+  }
 }
 
 export async function extractPdfPageText(doc: pdfjsLib.PDFDocumentProxy, pageNumber: number): Promise<string> {

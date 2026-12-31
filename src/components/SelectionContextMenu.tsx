@@ -8,6 +8,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  FileInput,
   Group,
   Layers,
   Maximize2,
@@ -28,6 +29,8 @@ interface SelectionContextMenuProps {
   hidden: boolean;
   layers: Layer[];
   activeLayerId: string;
+  pages: Array<{ id: string; label: string }>;
+  currentPageId: string;
   isGrouped: boolean;
   resizeMode: boolean;
   onCut: () => void;
@@ -39,6 +42,7 @@ interface SelectionContextMenuProps {
   onTakeScreenshot: () => void;
   onSaveSticker: () => void;
   onMoveToLayer: (layerId: string) => void;
+  onMoveToPage: (pageId: string) => void;
   onToggleGroup: () => void;
   onBringToFront: () => void;
   onSendToBack: () => void;
@@ -49,6 +53,8 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   hidden,
   layers,
   activeLayerId,
+  pages,
+  currentPageId,
   isGrouped,
   resizeMode,
   onCut,
@@ -60,13 +66,15 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   onTakeScreenshot,
   onSaveSticker,
   onMoveToLayer,
+  onMoveToPage,
   onToggleGroup,
   onBringToFront,
   onSendToBack,
 }) => {
-  const [submenu, setSubmenu] = useState<'none' | 'layers' | 'style'>('none');
+  const [submenu, setSubmenu] = useState<'none' | 'layers' | 'pages' | 'style'>('none');
   const [styleSize, setStyleSize] = useState(3.5);
   const [styleOpacity, setStyleOpacity] = useState(1);
+  const [targetPageNum, setTargetPageNum] = useState('');
 
   useEffect(() => {
     setSubmenu('none');
@@ -77,10 +85,7 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const menuW = 236;
-  const estH = 442;
-
-  // Prefer placing neatly below the bottom-right corner of the selection (matching the iPad menu layout),
-  // flipping left/above automatically if close to viewport edges.
+  const estH = 500;
   let left = anchorRect.left + anchorRect.width * 0.55;
   if (left + menuW + 12 > vw) left = Math.max(12, anchorRect.left - menuW - 8);
   if (left + menuW + 12 > vw) left = vw - menuW - 12;
@@ -94,7 +99,7 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   const openLeftSide = left > 210;
 
   const rowCls =
-    'w-full px-4 py-2.5 flex items-center gap-3 text-[13.5px] font-medium text-white/95 hover:bg-white/10 active:bg-white/16 transition text-left';
+    'w-full px-4 py-2 flex items-center gap-3 text-[13.5px] font-medium text-white/95 hover:bg-white/10 active:bg-white/16 transition text-left';
 
   return createPortal(
     <div
@@ -238,12 +243,12 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
 
       <div className="mx-3.5 h-px bg-white/12" />
 
-      {/* Group 4: Move to Layer submenu */}
+      {/* Group 4: Move to Layer & Move to Page submenus */}
       <div className="py-1.5 relative">
         <button
           type="button"
           onClick={() => setSubmenu((v) => (v === 'layers' ? 'none' : 'layers'))}
-          className={`w-full px-4 py-2.5 flex items-center justify-between text-[13.5px] font-medium hover:bg-white/10 transition rounded-xl ${
+          className={`w-full px-4 py-2 flex items-center justify-between text-[13.5px] font-medium hover:bg-white/10 transition rounded-xl ${
             submenu === 'layers' ? 'bg-white/12' : ''
           }`}
         >
@@ -253,6 +258,22 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
           </span>
           <ChevronRight className="w-4 h-4 text-white/60 shrink-0" />
         </button>
+
+        {pages.length > 1 && (
+          <button
+            type="button"
+            onClick={() => setSubmenu((v) => (v === 'pages' ? 'none' : 'pages'))}
+            className={`w-full px-4 py-2 flex items-center justify-between text-[13.5px] font-medium hover:bg-white/10 transition rounded-xl ${
+              submenu === 'pages' ? 'bg-white/12' : ''
+            }`}
+          >
+            <span className="flex items-center gap-3">
+              <FileInput className="w-[17px] h-[17px] text-white/85 shrink-0" />
+              <span>Move to Page…</span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-white/60 shrink-0" />
+          </button>
+        )}
 
         {submenu === 'layers' && (
           <div
@@ -278,6 +299,70 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
                 <span className="truncate">{l.name}</span>
               </button>
             ))}
+          </div>
+        )}
+
+        {submenu === 'pages' && (
+          <div
+            style={{
+              backgroundColor: 'rgba(54, 54, 52, 0.96)',
+              [openLeftSide ? 'right' : 'left']: `${menuW + 8}px`,
+            }}
+            className="absolute bottom-0 w-[192px] max-h-60 overflow-y-auto thin-scroll rounded-2xl border border-white/15 shadow-popover backdrop-blur-2xl p-2 space-y-1.5 animate-popover-content"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const n = Number.parseInt(targetPageNum, 10);
+                if (Number.isFinite(n) && n >= 1 && n <= pages.length) {
+                  const dest = pages[n - 1];
+                  if (dest && dest.id !== currentPageId) {
+                    onMoveToPage(dest.id);
+                  }
+                  setTargetPageNum('');
+                  setSubmenu('none');
+                }
+              }}
+              className="flex gap-1"
+            >
+              <input
+                type="number"
+                min={1}
+                max={pages.length}
+                value={targetPageNum}
+                onChange={(e) => setTargetPageNum(e.target.value)}
+                placeholder={`1–${pages.length}`}
+                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white/10 border border-white/15 text-xs text-white placeholder-white/45 outline-none focus:border-blue-400"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1 rounded-lg bg-studio-accent text-white text-[11px] font-semibold"
+              >
+                Go
+              </button>
+            </form>
+            <div className="space-y-0.5 max-h-40 overflow-y-auto thin-scroll">
+              {pages.map((p, idx) => {
+                const isCurrent = p.id === currentPageId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={isCurrent}
+                    onClick={() => {
+                      onMoveToPage(p.id);
+                      setSubmenu('none');
+                    }}
+                    className={`w-full px-2.5 py-1.5 flex items-center justify-between text-[12.5px] font-medium rounded-lg transition text-left ${
+                      isCurrent ? 'text-white/35 cursor-default' : 'text-white/95 hover:bg-white/12'
+                    }`}
+                  >
+                    <span className="truncate">{p.label}</span>
+                    <span className="text-[10px] opacity-60 tabular-nums">{isCurrent ? 'here' : idx + 1}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

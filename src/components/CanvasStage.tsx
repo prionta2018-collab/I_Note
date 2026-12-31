@@ -42,6 +42,7 @@ interface CanvasStageProps {
   zoom: number;
   onActivatePage: () => void;
   onJumpToPdfPage: (pageNumber: number) => void;
+  onJumpToPage?: (pageId: string, preserveSelection?: boolean) => void;
 }
 
 interface LaserDot {
@@ -108,6 +109,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   zoom,
   onActivatePage,
   onJumpToPdfPage,
+  onJumpToPage,
 }) => {
   const {
     tools,
@@ -142,6 +144,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     sendSelectionToBack,
     selectAllOnActiveLayer,
     moveSelectionToLayer,
+    moveSelectionToPage,
     moveSelectionBy,
     scaleSelection,
     addCustomSticker,
@@ -214,13 +217,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const canvasW = Math.round(page.width * dpr);
   const canvasH = Math.round(page.height * dpr);
 
-  // 1. Render Background Layer (Template OR PDF Page)
+  // 1. Render Background Layer (Template OR cached/cancellable PDF Page)
   useEffect(() => {
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const abortCtrl = new AbortController();
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
-    canvas.width = canvasW;
-    canvas.height = canvasH;
+    // Lower PDF decode DPR slightly for smooth scrolling (1.5x at normal zoom looks razor-sharp & decodes ~2.8x faster than 2.5x!)
+    const bgDpr =
+      notebook.pdfAssetKey && page.pdfPageNumber
+        ? Math.min(dpr, isActivePage ? (zoom > 1.25 ? 2 : 1.5) : 1.25)
+        : dpr;
+    canvas.width = Math.max(1, Math.round(page.width * bgDpr));
+    canvas.height = Math.max(1, Math.round(page.height * bgDpr));
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -228,8 +238,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (notebook.pdfAssetKey && page.pdfPageNumber) {
         const doc = await getOrLoadPdfFromStorage(notebook.pdfAssetKey);
         if (doc && !cancelled) {
-          await renderPdfPageToCanvas(doc, page.pdfPageNumber, canvas, page.width, page.height, dpr);
-          const links = await extractPdfPageLinks(doc, page.pdfPageNumber);
+          await renderPdfPageToCanvas(doc, page.pdfPageNumber, canvas, page.width, page.height, bgDpr, {
+            cacheKey: notebook.pdfAssetKey,
+            signal: abortCtrl.signal,
+          });
+          if (cancelled || !isActivePage) return;
+          const links = await extractPdfPageLinks(doc, page.pdfPageNumber, notebook.pdfAssetKey);
           if (!cancelled) setPdfLinks(links);
           return;
         }
@@ -237,16 +251,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (!cancelled) {
         setPdfLinks([]);
         ctx.save();
-        ctx.scale(dpr, dpr);
+        ctx.scale(bgDpr, bgDpr);
         renderTemplateToCanvas(ctx, page.width, page.height, page.template, page.paperTheme);
         ctx.restore();
       }
     };
-    void renderBg();
+
+    // Debounce offscreen neighbor PDF renders briefly so fast flick-scrolling skips wasted decodes!
+    if (notebook.pdfAssetKey && page.pdfPageNumber && !isActivePage) {
+      timer = setTimeout(() => void renderBg(), 90);
+    } else {
+      void renderBg();
+    }
     return () => {
       cancelled = true;
+      abortCtrl.abort();
+      if (timer) clearTimeout(timer);
     };
-  }, [notebook.pdfAssetKey, page.pdfPageNumber, page.template, page.paperTheme, page.width, page.height, canvasW, canvasH, dpr]);
+  }, [notebook.pdfAssetKey, page.pdfPageNumber, page.template, page.paperTheme, page.width, page.height, dpr, isActivePage, zoom > 1.25]);
 
   // 2. Render Committed Ink & Shapes Layer
   useEffect(() => {
@@ -280,13 +302,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     ctx.restore();
   }, [page.layers, page.strokes, page.shapes, canvasW, canvasH, dpr]);
 
-  // Keep live canvas sized
+  // Allocate live drawing canvas backing store ONLY on the active page (halves GPU VRAM on PDFs!)
   useEffect(() => {
     const c = liveCanvasRef.current;
     if (!c) return;
-    c.width = canvasW;
-    c.height = canvasH;
-  }, [canvasW, canvasH]);
+    if (isActivePage) {
+      c.width = canvasW;
+      c.height = canvasH;
+    } else {
+      c.width = 1;
+      c.height = 1;
+    }
+  }, [canvasW, canvasH, isActivePage]);
 
   const drawLiveOverlay = () => {
     const canvas = liveCanvasRef.current;
@@ -2058,6 +2085,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           hidden={isDraggingSel}
           layers={page.layers}
           activeLayerId={page.activeLayerId}
+          pages={notebook.pages.map((p, i) => ({
+            id: p.id,
+            label: p.title ? `${i + 1} · ${p.title}` : `Page ${i + 1}`,
+          }))}
+          currentPageId={page.id}
           isGrouped={isSelectionGrouped}
           resizeMode={resizeMode}
           onCut={cutSelection}
@@ -2069,6 +2101,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           onTakeScreenshot={() => void handleTakeScreenshot()}
           onSaveSticker={() => void handleSaveSticker()}
           onMoveToLayer={(layerId) => moveSelectionToLayer(layerId)}
+          onMoveToPage={(targetPageId) => {
+            moveSelectionToPage(targetPageId);
+            onJumpToPage?.(targetPageId, true);
+          }}
           onToggleGroup={groupSelection}
           onBringToFront={bringSelectionToFront}
           onSendToBack={sendSelectionToBack}

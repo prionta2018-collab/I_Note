@@ -444,6 +444,8 @@ interface AppState {
   copySelection: () => void;
   cutSelection: () => void;
   pasteClipboardAt: (centerX: number, centerY: number) => Promise<void>;
+  clearSelectionClipboard: () => void;
+  moveSelectionToPage: (targetPageId: string) => void;
   recolorSelection: (color: string) => void;
   updateSelectionStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }) => void;
   duplicateSelection: () => void;
@@ -1294,7 +1296,104 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!sel.bounds) return;
     get().copySelection();
     get().deleteSelection();
-    get().toast('Cut selection — long-press to paste', 'info');
+    get().toast('Cut selection — long-press or tap Paste on any page', 'info');
+  },
+
+  clearSelectionClipboard: () => set({ selectionClipboard: null }),
+
+  moveSelectionToPage: (targetPageId) => {
+    const { activeNotebookId, activePageId, notebooks, selection: sel } = get();
+    if (!activeNotebookId || !activePageId || !sel.bounds || targetPageId === activePageId) return;
+    const nb = notebooks.find((n) => n.id === activeNotebookId);
+    if (!nb) return;
+    const srcIdx = nb.pages.findIndex((p) => p.id === activePageId);
+    const dstIdx = nb.pages.findIndex((p) => p.id === targetPageId);
+    if (srcIdx < 0 || dstIdx < 0) return;
+
+    pushHistory(nb);
+    const dstPageOrig = nb.pages[dstIdx];
+    const dstLayerId = dstPageOrig.activeLayerId;
+
+    // Move selected items cleanly from source page to destination page, keeping coordinates inside target bounds
+    const movedStrokes: Stroke[] = [];
+    const movedShapes: ShapeObject[] = [];
+    const movedTexts: TextObject[] = [];
+    const movedImages: ImageObject[] = [];
+    const movedTapes: TapeObject[] = [];
+
+    const dx = Math.max(0, Math.min(dstPageOrig.width - sel.bounds.width, sel.bounds.x)) - sel.bounds.x;
+    const dy = Math.max(0, Math.min(dstPageOrig.height - sel.bounds.height, sel.bounds.y)) - sel.bounds.y;
+
+    const nextPages = nb.pages.map((p, idx) => {
+      if (idx === srcIdx) {
+        const copy = structuredClone(p);
+        for (const s of copy.strokes) {
+          if (sel.strokeIds.includes(s.id)) {
+            s.layerId = dstLayerId;
+            s.points.forEach((pt) => { pt.x += dx; pt.y += dy; });
+            movedStrokes.push(s);
+          }
+        }
+        for (const sh of copy.shapes) {
+          if (sel.shapeIds.includes(sh.id)) {
+            sh.layerId = dstLayerId;
+            sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy;
+            movedShapes.push(sh);
+          }
+        }
+        for (const t of copy.texts) {
+          if (sel.textIds.includes(t.id)) {
+            t.layerId = dstLayerId;
+            t.x += dx; t.y += dy;
+            movedTexts.push(t);
+          }
+        }
+        for (const im of copy.images) {
+          if (sel.imageIds.includes(im.id)) {
+            im.layerId = dstLayerId;
+            im.x += dx; im.y += dy;
+            movedImages.push(im);
+          }
+        }
+        for (const tp of copy.tapes) {
+          if (sel.tapeIds.includes(tp.id)) {
+            tp.layerId = dstLayerId;
+            tp.x += dx; tp.y += dy;
+            movedTapes.push(tp);
+          }
+        }
+        copy.strokes = copy.strokes.filter((x) => !sel.strokeIds.includes(x.id));
+        copy.shapes = copy.shapes.filter((x) => !sel.shapeIds.includes(x.id));
+        copy.texts = copy.texts.filter((x) => !sel.textIds.includes(x.id));
+        copy.images = copy.images.filter((x) => !sel.imageIds.includes(x.id));
+        copy.tapes = copy.tapes.filter((x) => !sel.tapeIds.includes(x.id));
+        return copy;
+      }
+      return p;
+    });
+
+    nextPages[dstIdx] = {
+      ...structuredClone(nextPages[dstIdx]),
+      strokes: [...nextPages[dstIdx].strokes, ...movedStrokes],
+      shapes: [...nextPages[dstIdx].shapes, ...movedShapes],
+      texts: [...nextPages[dstIdx].texts, ...movedTexts],
+      images: [...nextPages[dstIdx].images, ...movedImages],
+      tapes: [...nextPages[dstIdx].tapes, ...movedTapes],
+    };
+
+    const updatedNb: Notebook = { ...nb, pages: nextPages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((item) => (item.id === nb.id ? updatedNb : item)),
+      activePageId: targetPageId,
+      selection: {
+        ...sel,
+        bounds: { ...sel.bounds!, x: sel.bounds!.x + dx, y: sel.bounds!.y + dy },
+      },
+      historyVersion: s.historyVersion + 1,
+    }));
+    scheduleNotebookSave(updatedNb);
+    get().scheduleDriveSync(nb.id);
+    get().toast(`Moved selection to Page ${dstIdx + 1}`, 'success');
   },
 
   pasteClipboardAt: async (centerX, centerY) => {
