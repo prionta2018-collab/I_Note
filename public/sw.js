@@ -1,4 +1,4 @@
-const CACHE_NAME = 'inote-shell-v1';
+const CACHE_NAME = 'inote-shell-v2';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (event) => {

@@ -67,10 +67,15 @@ const DEFAULT_TOOLS: ToolSettings = {
   highlighterOpacity: 0.42,
   highlighterStraightLine: false,
   highlighterColorPresets: ['#FDE047', '#86EFAC', '#93C5FD', '#FDA4AF', '#DDD6FE'],
-  eraserMode: 'stroke',
-  eraserSize: 18,
+  eraserMode: 'pixel',
+  eraserSize: 22,
+  eraserHighlightOnly: false,
+  eraserAutoRevert: false,
+  eraserEraseShapes: true,
+  eraserEraseTapes: false,
+  previousDrawTool: 'pen',
   shapeKind: 'rounded-rect',
-  shapeColor: '#2F5AF0',
+  shapeColor: '#2E4FA8',
   shapeFillColor: null,
   shapeWidth: 2.5,
   shapeDashed: false,
@@ -79,9 +84,9 @@ const DEFAULT_TOOLS: ToolSettings = {
   laserMode: 'trail',
   laserColor: '#EF4444',
   holdToSnap: true,
-  pencilOnlyMode: false,
+  pencilOnlyMode: true,
   pencilInputMode: 'auto',
-  textColor: '#181B22',
+  textColor: '#172033',
   textFontFamily: 'sans',
   textFontSize: 18,
 };
@@ -457,7 +462,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   setInspectorTab: (tab) => set({ inspectorTab: tab, inspectorOpen: true }),
   setPresentationMode: (on) => set({ presentationMode: on }),
 
-  updateTools: (patch) => set((s) => ({ tools: { ...s.tools, ...patch } })),
+  updateTools: (patch) =>
+    set((s) => {
+      const nextActive = patch.activeTool;
+      let previousDrawTool = s.tools.previousDrawTool;
+      if (
+        nextActive === 'eraser' &&
+        s.tools.activeTool !== 'eraser' &&
+        (s.tools.activeTool === 'pen' || s.tools.activeTool === 'highlighter' || s.tools.activeTool === 'shape' || s.tools.activeTool === 'tape')
+      ) {
+        previousDrawTool = s.tools.activeTool;
+      }
+      return { tools: { ...s.tools, ...patch, previousDrawTool } };
+    }),
 
   updateSettings: (patch) => {
     const next = { ...get().settings, ...patch };

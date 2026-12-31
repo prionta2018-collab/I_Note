@@ -11,6 +11,7 @@ import {
   getStrokeBounds,
   hitTestShape,
   hitTestStroke,
+  hitTestTape,
   pointInPolygon,
   recognizeShape,
   renderShape,
@@ -18,6 +19,7 @@ import {
   smoothPoint,
   snapToRuler,
   splitStrokeByEraser,
+  trimStrokeByEraser,
 } from '../lib/inkEngine';
 import { renderTemplateToCanvas } from '../lib/templates';
 import { extractPdfPageLinks, getOrLoadPdfFromStorage, renderPdfPageToCanvas } from '../lib/pdfService';
@@ -111,6 +113,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     selection,
     setSelection,
     clearSelection,
+    updateTools,
     addStroke,
     addShape,
     addText,
@@ -149,10 +152,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
   const lassoPolyRef = useRef<Array<{ x: number; y: number }>>([]);
   const tapeDraftRef = useRef<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
   const snapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snapAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const snappedShapeRef = useRef<ShapeObject | null>(null);
   const laserTrailRef = useRef<LaserDot[]>([]);
   const laserRafRef = useRef<number | null>(null);
   const eraserDirtyRef = useRef(false);
+  const eraserCursorRef = useRef<{ x: number; y: number; down: boolean } | null>(null);
+  const eraserCircleElRef = useRef<HTMLDivElement>(null);
+  const isPenDownRef = useRef(false);
+  const lastPenTimeRef = useRef(0);
+  const detectedNoPressureRef = useRef<boolean | null>(null);
   const selDragRef = useRef<{ mode: 'move' | 'scale'; lastX: number; lastY: number } | null>(null);
 
   // Multi-touch gesture tracking (2-finger tap undo, 3-finger tap redo, pinch zoom)
@@ -358,6 +367,68 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     };
   }, []);
 
+  // Hard-block iPadOS Safari native text selection, Copy/LookUp/Translate callout, and rubber-band drag on the drawing canvas!
+  useEffect(() => {
+    const canvas = liveCanvasRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+
+    const blockDefault = (e: Event) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+      e.preventDefault();
+    };
+    const blockTouchMove = (e: TouchEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+      // Allow single-finger scroll only when in Pan tool or Pencil-Only mode with no active pen stroke
+      if (tools.activeTool === 'pan') return;
+      if (tools.pencilOnlyMode && !isPenDownRef.current && e.touches.length === 1 && Date.now() - lastPenTimeRef.current > 600) {
+        return;
+      }
+      e.preventDefault();
+    };
+
+    canvas.addEventListener('touchstart', blockDefault, { passive: false });
+    canvas.addEventListener('touchmove', blockTouchMove, { passive: false });
+    canvas.addEventListener('contextmenu', blockDefault, { passive: false });
+    stage.addEventListener('selectstart', blockDefault, { passive: false });
+    stage.addEventListener('gesturestart', blockDefault as EventListener, { passive: false });
+    stage.addEventListener('contextmenu', blockDefault, { passive: false });
+
+    return () => {
+      canvas.removeEventListener('touchstart', blockDefault);
+      canvas.removeEventListener('touchmove', blockTouchMove);
+      canvas.removeEventListener('contextmenu', blockDefault);
+      stage.removeEventListener('selectstart', blockDefault);
+      stage.removeEventListener('gesturestart', blockDefault as EventListener);
+      stage.removeEventListener('contextmenu', blockDefault);
+    };
+  }, [tools.activeTool, tools.pencilOnlyMode]);
+
+  // Update live circular Eraser cursor directly on DOM (zero React re-render overhead = silky 60fps!)
+  const updateEraserCursor = (pos: { x: number; y: number; down: boolean } | null) => {
+    eraserCursorRef.current = pos;
+    const el = eraserCircleElRef.current;
+    if (!el) return;
+    if (!pos || tools.activeTool !== 'eraser') {
+      el.style.opacity = '0';
+      return;
+    }
+    const d = tools.eraserSize;
+    el.style.width = `${d}px`;
+    el.style.height = `${d}px`;
+    el.style.transform = `translate(${pos.x - d / 2}px, ${pos.y - d / 2}px)`;
+    el.style.opacity = '1';
+    el.style.backgroundColor = pos.down ? 'rgba(46, 79, 168, 0.16)' : 'rgba(255, 255, 255, 0.22)';
+  };
+
+  useEffect(() => {
+    if (tools.activeTool !== 'eraser') {
+      updateEraserCursor(null);
+    }
+  }, [tools.activeTool, tools.eraserSize]);
+
   const toPagePoint = (clientX: number, clientY: number, pressure = 0.5, tiltX = 0, tiltY = 0, time = Date.now()): StrokePoint => {
     const rect = stageRef.current!.getBoundingClientRect();
     return {
@@ -402,22 +473,31 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
 
     let changed = false;
     mutateActivePage((p) => {
-      if (tools.eraserMode === 'highlighter') {
-        const before = p.strokes.length;
-        p.strokes = p.strokes.filter(
-          (s) => s.kind !== 'highlighter' || s.layerId !== p.activeLayerId || !hitTestStroke(s, px, py, r)
-        );
-        changed = p.strokes.length !== before;
-      } else if (tools.eraserMode === 'stroke') {
-        const bS = p.strokes.length;
-        const bSh = p.shapes.length;
-        p.strokes = p.strokes.filter((s) => s.layerId !== p.activeLayerId || !hitTestStroke(s, px, py, r));
-        p.shapes = p.shapes.filter((sh) => sh.layerId !== p.activeLayerId || !hitTestShape(sh, px, py, r));
-        changed = p.strokes.length !== bS || p.shapes.length !== bSh;
-      } else {
+      const layerStrokes = p.strokes.filter((s) => s.layerId === p.activeLayerId);
+      const canTouchStroke = (s: Stroke) =>
+        s.layerId === p.activeLayerId && (!tools.eraserHighlightOnly || s.kind === 'highlighter');
+
+      if (tools.eraserMode === 'stroke') {
+        const beforeS = p.strokes.length;
+        p.strokes = p.strokes.filter((s) => !canTouchStroke(s) || !hitTestStroke(s, px, py, r));
+        if (p.strokes.length !== beforeS) changed = true;
+      } else if (tools.eraserMode === 'trim') {
         const next: Stroke[] = [];
         for (const s of p.strokes) {
-          if (s.layerId !== p.activeLayerId) {
+          if (!canTouchStroke(s)) {
+            next.push(s);
+            continue;
+          }
+          const trimmed = trimStrokeByEraser(s, layerStrokes, px, py, r);
+          if (trimmed.length !== 1 || trimmed[0] !== s) changed = true;
+          next.push(...trimmed);
+        }
+        p.strokes = next;
+      } else {
+        // Pixel / circular segment eraser
+        const next: Stroke[] = [];
+        for (const s of p.strokes) {
+          if (!canTouchStroke(s)) {
             next.push(s);
             continue;
           }
@@ -426,6 +506,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
           next.push(...split);
         }
         p.strokes = next;
+      }
+
+      if (tools.eraserEraseShapes && !tools.eraserHighlightOnly) {
+        const bSh = p.shapes.length;
+        p.shapes = p.shapes.filter((sh) => sh.layerId !== p.activeLayerId || !hitTestShape(sh, px, py, r));
+        if (p.shapes.length !== bSh) changed = true;
+      }
+
+      if (tools.eraserEraseTapes && !tools.eraserHighlightOnly) {
+        const bTp = p.tapes.length;
+        p.tapes = p.tapes.filter((tp) => tp.layerId !== p.activeLayerId || !hitTestTape(tp, px, py, r));
+        if (p.tapes.length !== bTp) changed = true;
       }
     }, !eraserDirtyRef.current);
     if (changed) eraserDirtyRef.current = true;
@@ -515,9 +607,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
   // Pointer handlers on the active canvas surface
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     setSelectedObjectId(null);
+    // Clear any accidental native WebKit text selection immediately
+    if (typeof window !== 'undefined') {
+      window.getSelection()?.removeAllRanges();
+    }
 
-    // Multi-touch tracking for Undo/Redo taps & Pinch zoom
+    if (e.pointerType === 'pen') {
+      isPenDownRef.current = true;
+      lastPenTimeRef.current = Date.now();
+    }
+
+    // Multi-touch tracking for Undo/Redo taps & Pinch zoom (strictly ignore palm touch while pen is active!)
     if (e.pointerType === 'touch') {
+      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 700) {
+        return;
+      }
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY, startTime: Date.now() });
       const count = activeTouchesRef.current.size;
       if (count > touchPeakCountRef.current) touchPeakCountRef.current = count;
@@ -528,7 +632,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
           dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
           zoom,
         };
-        // Cancel any accidental single-finger stroke that just started
         liveStrokeRef.current = null;
         drawLiveOverlay();
         return;
@@ -545,6 +648,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     }
 
     if (tools.activeTool === 'pan') return;
+    e.preventDefault();
 
     const rawPt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
 
@@ -601,6 +705,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
 
     if (tools.activeTool === 'eraser') {
       eraserDirtyRef.current = false;
+      updateEraserCursor({ x: rawPt.x, y: rawPt.y, down: true });
       runEraserAt(rawPt.x, rawPt.y);
       return;
     }
@@ -647,7 +752,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     }
 
     const isHl = tools.activeTool === 'highlighter';
+    const initialUseVelocity =
+      tools.pencilInputMode === 'velocity'
+        ? true
+        : tools.pencilInputMode === 'pressure'
+          ? false
+          : detectedNoPressureRef.current ?? false;
     snappedShapeRef.current = null;
+    snapAnchorRef.current = { x: startPt.x, y: startPt.y };
     liveStrokeRef.current = {
       id: makeId('str'),
       layerId: page.activeLayerId,
@@ -655,7 +767,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       color: isHl ? tools.highlighterColor : tools.penColor,
       size: isHl ? tools.highlighterSize : tools.penSize,
       opacity: isHl ? tools.highlighterOpacity : tools.penOpacity,
-      useVelocity: tools.pencilInputMode === 'velocity',
+      useVelocity: initialUseVelocity,
       smoothing: tools.penSmoothing,
       points: [startPt],
       createdAt: Date.now(),
@@ -664,9 +776,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenTimeRef.current = Date.now();
+    }
+
     if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 700) {
+        return;
+      }
       const prev = activeTouchesRef.current.get(e.pointerId)!;
-      if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 8) touchMovedRef.current = true;
+      if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 10) touchMovedRef.current = true;
       activeTouchesRef.current.set(e.pointerId, { ...prev, x: e.clientX, y: e.clientY });
 
       if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
@@ -682,16 +801,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
 
     const pt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
 
+    if (tools.activeTool === 'eraser') {
+      const isDown = e.buttons > 0 || e.pointerType === 'touch' || (e.pointerType === 'pen' && e.pressure > 0);
+      updateEraserCursor({ x: pt.x, y: pt.y, down: isDown });
+      if (isDown) {
+        runEraserAt(pt.x, pt.y);
+      }
+      return;
+    }
+
     if (tools.activeTool === 'laser') {
       if (e.buttons > 0 || e.pointerType === 'pen' || e.pointerType === 'touch') {
         laserTrailRef.current.push({ x: pt.x, y: pt.y, time: performance.now() });
         kickLaserLoop();
       }
-      return;
-    }
-
-    if (tools.activeTool === 'eraser' && (e.buttons > 0 || e.pointerType !== 'mouse')) {
-      runEraserAt(pt.x, pt.y);
       return;
     }
 
@@ -732,43 +855,60 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       }
     }
 
-    // Auto-detect Apple Pencil USB-C flat pressure -> switch seamlessly to Velocity+Tilt modulation!
-    if (stroke.kind !== 'highlighter') {
-      stroke.useVelocity = detectPressureVariance(stroke.points, tools.pencilInputMode);
+    // Auto-detect Apple Pencil USB-C flat pressure only ONCE after enough samples so thickness never jumps mid-stroke!
+    if (
+      stroke.kind !== 'highlighter' &&
+      tools.pencilInputMode === 'auto' &&
+      detectedNoPressureRef.current === null &&
+      stroke.points.length >= 10
+    ) {
+      const noPressure = detectPressureVariance(stroke.points, 'auto');
+      detectedNoPressureRef.current = noPressure;
+      stroke.useVelocity = noPressure;
     }
 
-    // Hold-to-Snap Smart Shape Recognizer
-    if (tools.holdToSnap && stroke.kind !== 'highlighter' && !settings.showRuler && stroke.points.length > 6) {
-      if (snapTimerRef.current) clearTimeout(snapTimerRef.current);
-      snappedShapeRef.current = null;
-      snapTimerRef.current = setTimeout(() => {
-        if (liveStrokeRef.current) {
-          const shape = recognizeShape(
-            liveStrokeRef.current.points,
-            page.activeLayerId,
-            liveStrokeRef.current.color,
-            Math.max(1.8, liveStrokeRef.current.size * 0.75),
-            liveStrokeRef.current.opacity
-          );
-          if (shape) {
-            snappedShapeRef.current = shape;
-            drawLiveOverlay();
+    // Hold-to-Snap Smart Shape Recognizer — only triggers when stylus holds dead still (< 4px drift) for 750ms!
+    if (tools.holdToSnap && stroke.kind !== 'highlighter' && !settings.showRuler && stroke.points.length > 8) {
+      const anchor = snapAnchorRef.current;
+      const movedFromAnchor = !anchor || Math.hypot(pt.x - anchor.x, pt.y - anchor.y) > 4;
+      if (movedFromAnchor) {
+        snapAnchorRef.current = { x: pt.x, y: pt.y };
+        snappedShapeRef.current = null;
+        if (snapTimerRef.current) clearTimeout(snapTimerRef.current);
+        snapTimerRef.current = setTimeout(() => {
+          if (liveStrokeRef.current) {
+            const shape = recognizeShape(
+              liveStrokeRef.current.points,
+              page.activeLayerId,
+              liveStrokeRef.current.color,
+              Math.max(1.8, liveStrokeRef.current.size * 0.75),
+              liveStrokeRef.current.opacity
+            );
+            if (shape) {
+              snappedShapeRef.current = shape;
+              drawLiveOverlay();
+            }
           }
-        }
-      }, 420);
+        }, 750);
+      }
     }
 
     drawLiveOverlay();
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      isPenDownRef.current = false;
+      lastPenTimeRef.current = Date.now();
+    }
+
     if (e.pointerType === 'touch') {
       const rec = activeTouchesRef.current.get(e.pointerId);
       activeTouchesRef.current.delete(e.pointerId);
       if (activeTouchesRef.current.size < 2) pinchStartRef.current = null;
-      if (activeTouchesRef.current.size === 0 && rec) {
+      if (activeTouchesRef.current.size === 0 && rec && Date.now() - lastPenTimeRef.current > 800) {
         const elapsed = Date.now() - rec.startTime;
-        if (!touchMovedRef.current && elapsed < 360) {
+        if (!touchMovedRef.current && elapsed < 260) {
           if (touchPeakCountRef.current === 2) {
             undo();
             touchPeakCountRef.current = 0;
@@ -788,9 +928,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       clearTimeout(snapTimerRef.current);
       snapTimerRef.current = null;
     }
+    snapAnchorRef.current = null;
 
     if (tools.activeTool === 'eraser') {
+      const wasErasing = eraserDirtyRef.current;
       eraserDirtyRef.current = false;
+      updateEraserCursor(e.pointerType === 'mouse' ? { x: toPagePoint(e.clientX, e.clientY).x, y: toPagePoint(e.clientX, e.clientY).y, down: false } : null);
+      if (tools.eraserAutoRevert && wasErasing) {
+        updateTools({ activeTool: tools.previousDrawTool || 'pen' });
+      }
       return;
     }
 
@@ -850,7 +996,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       const p0 = stroke.points[0];
       const pLast = stroke.points[stroke.points.length - 1];
       const moveDist = p0 && pLast ? Math.hypot(pLast.x - p0.x, pLast.y - p0.y) : 99;
-      if (p0 && moveDist < 7 && (pLast.time - p0.time < 380)) {
+      if (p0 && moveDist < 5 && (pLast.time - p0.time < 220)) {
         const hitTape = findTapeAt(p0.x, p0.y);
         if (hitTape) {
           toggleTapeReveal(hitTape.id);
@@ -914,7 +1060,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
         transform: `scale(${zoom}) rotate(${page.rotation}deg)`,
         transformOrigin: 'top left',
       }}
-      className="relative bg-white shadow-paper rounded-sm shrink-0 overflow-hidden"
+      className="relative bg-white shadow-paper rounded-sm shrink-0 overflow-hidden editor-no-select"
     >
       {/* Layer 1: Template or PDF page */}
       <canvas ref={bgCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
@@ -1075,7 +1221,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
                     textDecoration: t.underline ? 'underline' : 'none',
                     textAlign: t.align,
                   }}
-                  className="whitespace-pre-wrap leading-snug"
+                  className="whitespace-pre-wrap leading-snug select-none pointer-events-none"
                 >
                   {t.text || <span className="opacity-35 italic">Empty text</span>}
                 </div>
@@ -1121,16 +1267,36 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
+          if (tools.activeTool === 'eraser') updateEraserCursor(null);
+        }}
+        onPointerCancel={(e) => {
+          isPenDownRef.current = false;
+          handlePointerUp(e);
+        }}
         className={`absolute inset-0 w-full h-full ink-surface ${
           tools.activeTool === 'pan'
             ? 'pointer-events-none'
             : tools.activeTool === 'text'
               ? 'cursor-text'
-              : tools.activeTool === 'lasso'
-                ? 'cursor-default'
-                : 'cursor-crosshair'
+              : tools.activeTool === 'eraser'
+                ? 'cursor-none'
+                : tools.activeTool === 'lasso'
+                  ? 'cursor-default'
+                  : 'cursor-crosshair'
         }`}
+      />
+
+      {/* Live Circular Eraser Cursor Overlay (visible size ring tracking stylus/pointer) */}
+      <div
+        ref={eraserCircleElRef}
+        style={{
+          width: `${tools.eraserSize}px`,
+          height: `${tools.eraserSize}px`,
+          opacity: 0,
+          boxShadow: '0 0 0 1.5px rgba(255,255,255,0.92), inset 0 0 0 1.5px rgba(15,35,66,0.75), 0 2px 8px rgba(0,0,0,0.22)',
+        }}
+        className="pointer-events-none absolute top-0 left-0 z-40 rounded-full border border-rt-accent transition-opacity duration-75"
       />
 
       {/* Zoom Window Target Rectangle */}

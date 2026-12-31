@@ -47,7 +47,7 @@ export type ToolType =
 
 export type PenKind = 'fountain' | 'ballpoint' | 'brush' | 'pencil';
 
-export type EraserMode = 'stroke' | 'precision' | 'highlighter';
+export type EraserMode = 'pixel' | 'trim' | 'stroke';
 
 export type ShapeKind =
   | 'line'
@@ -305,6 +305,11 @@ export interface ToolSettings {
   highlighterColorPresets: string[];
   eraserMode: EraserMode;
   eraserSize: number;
+  eraserHighlightOnly: boolean;
+  eraserAutoRevert: boolean;
+  eraserEraseShapes: boolean;
+  eraserEraseTapes: boolean;
+  previousDrawTool: ToolType;
   shapeKind: ShapeKind;
   shapeColor: string;
   shapeFillColor: string | null;

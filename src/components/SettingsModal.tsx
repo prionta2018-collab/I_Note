@@ -195,20 +195,22 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       onClick={() => void connectFirebaseGoogle()}
                       disabled={!hasFirebase}
-                      className="px-4 py-2 rounded-xl bg-studio-accent hover:bg-studio-accent-hover text-white font-semibold disabled:opacity-40"
+                      className="px-4 py-2 rounded-xl bg-rt-accent hover:bg-studio-accent-hover dark:bg-rt-accent-dark dark:text-rt-navy text-white font-semibold disabled:opacity-40"
                     >
                       Sign in with Firebase Google
                     </button>
-                    <button
-                      onClick={() => void connectStandaloneDrive()}
-                      className="px-4 py-2 rounded-xl bg-white dark:bg-studio-surface border border-black/15 dark:border-white/15 font-semibold"
-                    >
-                      Connect Drive Directly (GIS)
-                    </button>
+                    {!hasFirebase && (
+                      <button
+                        onClick={() => void connectStandaloneDrive()}
+                        className="px-4 py-2 rounded-xl bg-white dark:bg-studio-surface border border-black/15 dark:border-white/15 font-semibold"
+                      >
+                        Connect Drive Directly (GIS)
+                      </button>
+                    )}
                   </div>
                 )}
 

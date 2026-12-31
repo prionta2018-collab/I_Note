@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -18,6 +18,7 @@ import {
   Ruler,
   ScanSearch,
   Shapes,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Star,
@@ -49,6 +50,31 @@ export const Toolbar: React.FC = () => {
   } = useAppStore();
 
   const imgInputRef = useRef<HTMLInputElement>(null);
+  const [eraserPopoverOpen, setEraserPopoverOpen] = useState(false);
+
+  const ERASER_SIZE_PRESETS = [8, 14, 22, 34, 48];
+
+  const renderToggleSwitch = (checked: boolean, onChange: () => void, label: string) => (
+    <button
+      type="button"
+      onClick={onChange}
+      className="w-full px-3 py-2 flex items-center justify-between gap-3 text-[12px] font-medium hover:bg-white/5 transition rounded-xl"
+    >
+      <span className="text-left leading-tight">{label}</span>
+      <span
+        className={`relative w-10 h-6 rounded-full transition-colors shrink-0 ${
+          checked ? 'bg-emerald-500' : 'bg-white/20 dark:bg-white/15'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-4.5 left-0.5' : 'left-0.5'
+          }`}
+          style={{ transform: checked ? 'translateX(16px)' : 'translateX(0)' }}
+        />
+      </span>
+    </button>
+  );
 
   const mainTools: Array<{ id: ToolType; icon: React.ComponentType<{ className?: string }>; label: string }> = [
     { id: 'lasso', icon: Lasso, label: 'Lasso' },
@@ -264,19 +290,41 @@ export const Toolbar: React.FC = () => {
 
     if (tools.activeTool === 'eraser') {
       return (
-        <div className="flex items-center gap-3 flex-wrap justify-center">
+        <div className="flex items-center gap-2.5 flex-wrap justify-center relative">
+          {/* Quick 5 circular size dots (exact radius preview!) */}
+          <div className="flex items-center gap-1 bg-black/5 dark:bg-white/8 px-1.5 py-1 rounded-xl">
+            {ERASER_SIZE_PRESETS.map((sz) => (
+              <button
+                key={sz}
+                onClick={() => updateTools({ eraserSize: sz })}
+                className={`w-7 h-7 rounded-lg flex items-center justify-center transition border ${
+                  Math.abs(tools.eraserSize - sz) < 2
+                    ? 'border-rt-accent bg-studio-accent-soft dark:bg-rt-accent/20'
+                    : 'border-transparent hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title={`Eraser size ${sz}px`}
+              >
+                <span
+                  className="rounded-full bg-ink dark:bg-white"
+                  style={{ width: `${Math.max(4, Math.min(18, sz * 0.36))}px`, height: `${Math.max(4, Math.min(18, sz * 0.36))}px` }}
+                />
+              </button>
+            ))}
+          </div>
+
+          {/* Type switcher */}
           <div className="flex items-center bg-black/5 dark:bg-white/8 p-0.5 rounded-xl">
             {([
+              { id: 'pixel', label: 'Pixel' },
+              { id: 'trim', label: 'Trim' },
               { id: 'stroke', label: 'Stroke' },
-              { id: 'precision', label: 'Precision' },
-              { id: 'highlighter', label: 'Highlighter Only' },
             ] as Array<{ id: EraserMode; label: string }>).map((m) => (
               <button
                 key={m.id}
                 onClick={() => updateTools({ eraserMode: m.id })}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
                   tools.eraserMode === m.id
-                    ? 'bg-white dark:bg-studio-elevated shadow-sm text-studio-accent'
+                    ? 'bg-white dark:bg-studio-elevated shadow-sm text-studio-accent dark:text-rt-accent-dark'
                     : 'text-ink-muted'
                 }`}
               >
@@ -284,22 +332,25 @@ export const Toolbar: React.FC = () => {
               </button>
             ))}
           </div>
-          <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-            Radius
-            <input
-              type="range"
-              min={6}
-              max={48}
-              value={tools.eraserSize}
-              onChange={(e) => updateTools({ eraserSize: Number(e.target.value) })}
-              className="w-20 accent-studio-accent"
-            />
-          </label>
+
+          {/* Full Eraser Options Popover Trigger */}
+          <button
+            onClick={() => setEraserPopoverOpen((v) => !v)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition ${
+              eraserPopoverOpen
+                ? 'bg-rt-navy text-white dark:bg-rt-accent-dark dark:text-rt-navy'
+                : 'bg-black/5 dark:bg-white/10 hover:bg-black/10'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Options
+          </button>
+
           <button
             onClick={() => {
               if (confirm('Clear everything on the active layer?')) clearActiveLayer();
             }}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/10 text-rose-600 hover:bg-rose-500/20"
+            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
           >
             Clear Layer
           </button>
@@ -516,13 +567,20 @@ export const Toolbar: React.FC = () => {
           return (
             <button
               key={t.id}
-              onClick={() => updateTools({ activeTool: t.id })}
+              onClick={() => {
+                if (t.id === 'eraser' && tools.activeTool === 'eraser') {
+                  setEraserPopoverOpen((v) => !v);
+                } else {
+                  updateTools({ activeTool: t.id });
+                  setEraserPopoverOpen(false);
+                }
+              }}
               className={`shrink-0 px-2 py-1.5 rounded-xl flex items-center gap-1.5 text-[11px] font-semibold transition ${
                 active
-                  ? 'bg-studio-accent text-white shadow-sm'
+                  ? 'bg-studio-accent text-white dark:bg-rt-accent-dark dark:text-rt-navy shadow-sm'
                   : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
               }`}
-              title={t.label}
+              title={t.id === 'eraser' ? 'Eraser (tap again for options)' : t.label}
             >
               <Icon className="w-4 h-4" />
               {!isVertical && <span className="hidden 2xl:inline">{t.label}</span>}
@@ -615,6 +673,132 @@ export const Toolbar: React.FC = () => {
         <div className="glass-panel border border-black/8 dark:border-white/10 shadow-sm rounded-2xl px-3.5 py-1.5 max-w-full overflow-x-auto thin-scroll animate-fade-in-up">
           {contextBar}
         </div>
+      )}
+
+      {/* Rich Eraser Tool Popover (Size Circles + Pixel/Trim/Stroke + Toggles) */}
+      {eraserPopoverOpen && tools.activeTool === 'eraser' && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setEraserPopoverOpen(false)} />
+          <div
+            style={{ backgroundColor: 'rgba(24, 27, 34, 0.96)' }}
+            className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[308px] rounded-3xl text-white border border-white/15 shadow-popover backdrop-blur-2xl p-4 space-y-4 animate-fade-in-up"
+          >
+            <div className="flex items-center justify-between">
+              <button
+                onClick={() =>
+                  updateTools({
+                    eraserSize: 22,
+                    eraserMode: 'pixel',
+                    eraserHighlightOnly: false,
+                    eraserAutoRevert: false,
+                    eraserEraseShapes: true,
+                    eraserEraseTapes: false,
+                  })
+                }
+                className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-xs font-semibold transition"
+              >
+                Reset
+              </button>
+              <h4 className="text-sm font-bold tracking-tight">Eraser Tool</h4>
+              <button
+                onClick={() => setEraserPopoverOpen(false)}
+                className="px-2.5 py-1 rounded-full text-xs text-white/70 hover:text-white"
+              >
+                Done
+              </button>
+            </div>
+
+            {/* 5 Circular Size Presets */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-white/65 font-medium">
+                <span>Size</span>
+                <span className="font-mono tabular-nums">{tools.eraserSize}px</span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {ERASER_SIZE_PRESETS.map((sz) => {
+                  const active = Math.abs(tools.eraserSize - sz) < 2;
+                  return (
+                    <button
+                      key={sz}
+                      onClick={() => updateTools({ eraserSize: sz })}
+                      className={`h-11 rounded-xl flex items-center justify-center border-2 transition ${
+                        active ? 'border-blue-400 bg-white/10' : 'border-transparent hover:bg-white/8'
+                      }`}
+                    >
+                      <span
+                        className="rounded-full bg-white"
+                        style={{ width: `${Math.max(5, Math.min(26, sz * 0.54))}px`, height: `${Math.max(5, Math.min(26, sz * 0.54))}px` }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="range"
+                min={6}
+                max={64}
+                value={tools.eraserSize}
+                onChange={(e) => updateTools({ eraserSize: Number(e.target.value) })}
+                className="w-full accent-blue-400"
+              />
+            </div>
+
+            {/* 3 Eraser Type Cards */}
+            <div className="space-y-2">
+              <div className="text-[11px] text-white/65 font-medium">Eraser Type</div>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'pixel', label: 'Pixel', icon: '◐' },
+                  { id: 'trim', label: 'Trim', icon: '✂' },
+                  { id: 'stroke', label: 'Stroke', icon: '╱' },
+                ] as Array<{ id: EraserMode; label: string; icon: string }>).map((m) => {
+                  const active = tools.eraserMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      onClick={() => updateTools({ eraserMode: m.id })}
+                      className={`py-3 rounded-2xl border-2 flex flex-col items-center gap-1.5 transition ${
+                        active ? 'border-blue-400 bg-white/12' : 'border-white/8 bg-white/5 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="w-8 h-8 rounded-full border border-dashed border-amber-200/80 bg-amber-100/20 flex items-center justify-center text-sm font-bold">
+                        {m.icon}
+                      </span>
+                      <span className="text-[11px] font-semibold">{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Options Switches */}
+            <div className="space-y-1 pt-1 border-t border-white/10">
+              <div className="text-[11px] text-white/65 font-medium px-1 mb-1">Options</div>
+              <div className="rounded-2xl bg-white/6 divide-y divide-white/8 overflow-hidden">
+                {renderToggleSwitch(
+                  tools.eraserHighlightOnly,
+                  () => updateTools({ eraserHighlightOnly: !tools.eraserHighlightOnly }),
+                  'Erase Highlight Only'
+                )}
+                {renderToggleSwitch(
+                  tools.eraserAutoRevert,
+                  () => updateTools({ eraserAutoRevert: !tools.eraserAutoRevert }),
+                  'Auto-select Previous Tool'
+                )}
+                {renderToggleSwitch(
+                  tools.eraserEraseShapes,
+                  () => updateTools({ eraserEraseShapes: !tools.eraserEraseShapes }),
+                  'Erase Shapes'
+                )}
+                {renderToggleSwitch(
+                  tools.eraserEraseTapes,
+                  () => updateTools({ eraserEraseTapes: !tools.eraserEraseTapes }),
+                  'Erase Tapes'
+                )}
+              </div>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

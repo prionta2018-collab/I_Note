@@ -48,11 +48,12 @@ export function smoothPoint(
   smoothing: number
 ): StrokePoint {
   if (!prev || smoothing <= 0.01) return next;
-  const alpha = Math.max(0.18, 1 - smoothing * 0.72);
+  // Slightly gentler smoothing so fast cursive loops & short strokes remain responsive on iPad
+  const alpha = Math.max(0.28, 1 - smoothing * 0.62);
   return {
     x: prev.x + (next.x - prev.x) * alpha,
     y: prev.y + (next.y - prev.y) * alpha,
-    pressure: prev.pressure + (next.pressure - prev.pressure) * alpha,
+    pressure: prev.pressure + (next.pressure - prev.pressure) * 0.45,
     tiltX: next.tiltX,
     tiltY: next.tiltY,
     time: next.time,
@@ -196,18 +197,29 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
   ctx.fillStyle = stroke.color;
   ctx.globalAlpha = stroke.opacity;
 
-  const inputPts = pts.map((p, idx) => {
-    let dynamicP = p.pressure;
-    if (stroke.useVelocity && idx > 0) {
-      const prev = pts[idx - 1];
-      const dt = Math.max(4, p.time - prev.time);
-      const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
-      const velocity = dist / dt; // px/ms
-      // Slow strokes deposit richer ink; fast strokes taper cleanly
-      dynamicP = Math.max(0.18, Math.min(0.95, 0.88 - velocity * 0.36));
+  const inputPts: number[][] = [];
+  let smoothedP = 0.55;
+  for (let idx = 0; idx < pts.length; idx++) {
+    const p = pts[idx];
+    let targetP = p.pressure;
+    if (stroke.useVelocity) {
+      if (idx === 0) {
+        targetP = 0.55;
+      } else {
+        const prev = pts[idx - 1];
+        const dt = Math.max(6, p.time - prev.time);
+        const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
+        const velocity = dist / dt; // px/ms
+        // Smooth velocity curve avoids sudden line-width blobs or dropouts on Apple Pencil USB-C
+        targetP = Math.max(0.28, Math.min(0.84, 0.78 - velocity * 0.28));
+      }
+      smoothedP = smoothedP + (targetP - smoothedP) * 0.28;
+      inputPts.push([p.x, p.y, smoothedP]);
+    } else {
+      smoothedP = smoothedP + (Math.max(0.12, Math.min(0.95, targetP)) - smoothedP) * 0.4;
+      inputPts.push([p.x, p.y, smoothedP]);
     }
-    return [p.x, p.y, dynamicP];
-  });
+  }
 
   const outline = getStroke(inputPts, {
     size: isBrush ? stroke.size * 1.45 : stroke.size * 1.1,
@@ -509,31 +521,149 @@ export function hitTestStroke(stroke: Stroke, px: number, py: number, radius: nu
   return false;
 }
 
-/** Precision eraser splits a stroke into remaining sub-strokes outside the eraser circle */
+/** Pixel / Precision eraser splits a stroke cleanly outside the circular eraser footprint (subdividing long segments so fast swipes never skip). */
 export function splitStrokeByEraser(stroke: Stroke, px: number, py: number, radius: number): Stroke[] {
-  const r = radius + stroke.size * 0.4;
+  const r = radius + stroke.size * 0.35;
+  const pts = stroke.points;
+  if (pts.length === 0) return [];
+
+  // Densify long straight spans briefly so erasing the middle of a fast line splits cleanly
+  const dense: StrokePoint[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    const step = Math.max(4, r * 0.45);
+    if (d > step && distToSegment(px, py, a.x, a.y, b.x, b.y) <= r + step) {
+      const n = Math.min(24, Math.ceil(d / step));
+      for (let k = 1; k < n; k++) {
+        const t = k / n;
+        dense.push({
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+          pressure: a.pressure + (b.pressure - a.pressure) * t,
+          tiltX: a.tiltX,
+          tiltY: a.tiltY,
+          time: a.time + (b.time - a.time) * t,
+        });
+      }
+    }
+    dense.push(b);
+  }
+
   const segments: StrokePoint[][] = [];
   let current: StrokePoint[] = [];
+  let erasedAny = false;
 
-  for (const pt of stroke.points) {
+  for (const pt of dense) {
     if (Math.hypot(pt.x - px, pt.y - py) > r) {
       current.push(pt);
     } else {
+      erasedAny = true;
       if (current.length >= 2) segments.push(current);
       current = [];
     }
   }
   if (current.length >= 2) segments.push(current);
 
+  if (!erasedAny) return [stroke];
   if (segments.length === 0) return [];
-  if (segments.length === 1 && segments[0].length === stroke.points.length) {
-    return [stroke];
-  }
-  return segments.map((pts, idx) => ({
+  return segments.map((segPts, idx) => ({
     ...stroke,
     id: idx === 0 ? stroke.id : makeId('str'),
-    points: pts,
+    points: segPts,
   }));
+}
+
+function segmentsIntersect(
+  ax: number, ay: number, bx: number, by: number,
+  cx: number, cy: number, dx: number, dy: number
+): boolean {
+  const denom = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+  if (Math.abs(denom) < 1e-6) return false;
+  const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom;
+  const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / denom;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+}
+
+/**
+ * Trim eraser removes the touched stroke segment up to its nearest crossing
+ * with another stroke on the same layer (or deletes the stroke if it has no crossings).
+ */
+export function trimStrokeByEraser(
+  stroke: Stroke,
+  allLayerStrokes: Stroke[],
+  px: number,
+  py: number,
+  radius: number
+): Stroke[] {
+  if (!hitTestStroke(stroke, px, py, radius)) return [stroke];
+  const pts = stroke.points;
+  if (pts.length < 3) return [];
+
+  // Find closest vertex to eraser center
+  let hitIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const d = Math.hypot(pts[i].x - px, pts[i].y - py);
+    if (d < bestD) {
+      bestD = d;
+      hitIdx = i;
+    }
+  }
+
+  const others = allLayerStrokes.filter((o) => o.id !== stroke.id && o.points.length >= 2);
+  const cuts: number[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    let hit = false;
+    for (const o of others) {
+      for (let j = 1; j < o.points.length; j++) {
+        const c = o.points[j - 1];
+        const d = o.points[j];
+        if (segmentsIntersect(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)) {
+          cuts.push(i);
+          hit = true;
+          break;
+        }
+      }
+      if (hit) break;
+    }
+  }
+
+  // If no crossing exists, fall back cleanly to deleting the whole stroke
+  if (cuts.length === 0) return [];
+
+  let leftCut = 0;
+  let rightCut = pts.length - 1;
+  for (const c of cuts) {
+    if (c <= hitIdx && c > leftCut) leftCut = c;
+    if (c > hitIdx && c < rightCut) rightCut = c;
+  }
+
+  const out: Stroke[] = [];
+  const leftSeg = pts.slice(0, leftCut);
+  const rightSeg = pts.slice(rightCut);
+  if (leftSeg.length >= 2) out.push({ ...stroke, id: stroke.id, points: leftSeg });
+  if (rightSeg.length >= 2) out.push({ ...stroke, id: out.length ? makeId('str') : stroke.id, points: rightSeg });
+  return out;
+}
+
+export function hitTestTape(
+  tape: { x: number; y: number; width: number; height: number; angle: number },
+  px: number,
+  py: number,
+  radius: number
+): boolean {
+  const cx = tape.x + tape.width / 2;
+  const cy = tape.y + tape.height / 2;
+  const rad = (-tape.angle * Math.PI) / 180;
+  const dx = px - cx;
+  const dy = py - cy;
+  const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+  const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+  return Math.abs(lx) <= tape.width / 2 + radius && Math.abs(ly) <= tape.height / 2 + radius;
 }
 
 export function hitTestShape(shape: ShapeObject, px: number, py: number, radius: number): boolean {
