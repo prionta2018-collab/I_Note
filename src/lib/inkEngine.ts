@@ -9,6 +9,31 @@ import type {
 } from '../types';
 import { hexToRgba, makeId } from './id';
 
+/** Cache compiled Path2D outlines keyed by stroke ID + point count + size so dense ink pages render smoothly without recomputing every frame. */
+const strokePathCache = new Map<string, { sig: string; path: Path2D }>();
+
+function getStrokeCacheSig(stroke: Stroke): string {
+  const pts = stroke.points;
+  const last = pts[pts.length - 1];
+  const first = pts[0];
+  return `${pts.length}|${stroke.kind}|${stroke.size}|${stroke.smoothing}|${stroke.useVelocity ? 1 : 0}|${first?.x.toFixed(1)},${first?.y.toFixed(1)}|${last?.x.toFixed(1)},${last?.y.toFixed(1)}`;
+}
+
+function getCachedStrokePath(stroke: Stroke, isActive: boolean, builder: () => Path2D): Path2D {
+  if (isActive) return builder();
+  const sig = getStrokeCacheSig(stroke);
+  const existing = strokePathCache.get(stroke.id);
+  if (existing && existing.sig === sig) return existing.path;
+  const built = builder();
+  if (strokePathCache.size > 4000) strokePathCache.clear();
+  strokePathCache.set(stroke.id, { sig, path: built });
+  return built;
+}
+
+export function clearStrokePathCache() {
+  strokePathCache.clear();
+}
+
 /** Convert polygon points from perfect-freehand into a smooth closed Path2D */
 export function buildOutlinePath(points: number[][]): Path2D {
   const path = new Path2D();
@@ -176,18 +201,21 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
     ctx.fillStyle = stroke.color;
     ctx.strokeStyle = stroke.color;
     ctx.globalAlpha = stroke.opacity;
-    const outline = getStroke(
-      pts.map((p) => [p.x, p.y, stroke.useVelocity ? 0.5 : p.pressure]),
-      {
-        size: stroke.size,
-        thinning: 0.14,
-        smoothing: 0.45 + stroke.smoothing * 0.3,
-        streamline: 0.35 + stroke.smoothing * 0.35,
-        simulatePressure: stroke.useVelocity,
-        last: !isActive,
-      }
-    );
-    ctx.fill(buildOutlinePath(outline));
+    const path = getCachedStrokePath(stroke, isActive, () => {
+      const outline = getStroke(
+        pts.map((p) => [p.x, p.y, stroke.useVelocity ? 0.5 : p.pressure]),
+        {
+          size: stroke.size,
+          thinning: 0.14,
+          smoothing: 0.45 + stroke.smoothing * 0.3,
+          streamline: 0.35 + stroke.smoothing * 0.35,
+          simulatePressure: stroke.useVelocity,
+          last: !isActive,
+        }
+      );
+      return buildOutlinePath(outline);
+    });
+    ctx.fill(path);
     ctx.restore();
     return;
   }
@@ -197,43 +225,46 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
   ctx.fillStyle = stroke.color;
   ctx.globalAlpha = stroke.opacity;
 
-  const inputPts: number[][] = [];
-  let smoothedP = 0.55;
-  for (let idx = 0; idx < pts.length; idx++) {
-    const p = pts[idx];
-    let targetP = p.pressure;
-    if (stroke.useVelocity) {
-      if (idx === 0) {
-        targetP = 0.55;
+  const path = getCachedStrokePath(stroke, isActive, () => {
+    const inputPts: number[][] = [];
+    let smoothedP = 0.55;
+    for (let idx = 0; idx < pts.length; idx++) {
+      const p = pts[idx];
+      let targetP = p.pressure;
+      if (stroke.useVelocity) {
+        if (idx === 0) {
+          targetP = 0.55;
+        } else {
+          const prev = pts[idx - 1];
+          const dt = Math.max(6, p.time - prev.time);
+          const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
+          const velocity = dist / dt; // px/ms
+          // Smooth velocity curve avoids sudden line-width blobs or dropouts on Apple Pencil USB-C
+          targetP = Math.max(0.28, Math.min(0.84, 0.78 - velocity * 0.28));
+        }
+        smoothedP = smoothedP + (targetP - smoothedP) * 0.28;
+        inputPts.push([p.x, p.y, smoothedP]);
       } else {
-        const prev = pts[idx - 1];
-        const dt = Math.max(6, p.time - prev.time);
-        const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
-        const velocity = dist / dt; // px/ms
-        // Smooth velocity curve avoids sudden line-width blobs or dropouts on Apple Pencil USB-C
-        targetP = Math.max(0.28, Math.min(0.84, 0.78 - velocity * 0.28));
+        smoothedP = smoothedP + (Math.max(0.12, Math.min(0.95, targetP)) - smoothedP) * 0.4;
+        inputPts.push([p.x, p.y, smoothedP]);
       }
-      smoothedP = smoothedP + (targetP - smoothedP) * 0.28;
-      inputPts.push([p.x, p.y, smoothedP]);
-    } else {
-      smoothedP = smoothedP + (Math.max(0.12, Math.min(0.95, targetP)) - smoothedP) * 0.4;
-      inputPts.push([p.x, p.y, smoothedP]);
     }
-  }
 
-  const outline = getStroke(inputPts, {
-    size: isBrush ? stroke.size * 1.45 : stroke.size * 1.1,
-    thinning: isBrush ? 0.78 : 0.58,
-    smoothing: 0.5 + stroke.smoothing * 0.32,
-    streamline: 0.42 + stroke.smoothing * 0.35,
-    easing: (t) => Math.sin((t * Math.PI) / 2),
-    simulatePressure: false,
-    start: { taper: isBrush ? stroke.size * 1.2 : stroke.size * 0.4, cap: true },
-    end: { taper: isBrush ? stroke.size * 2.2 : stroke.size * 0.85, cap: true },
-    last: !isActive,
+    const outline = getStroke(inputPts, {
+      size: isBrush ? stroke.size * 1.45 : stroke.size * 1.1,
+      thinning: isBrush ? 0.78 : 0.58,
+      smoothing: 0.5 + stroke.smoothing * 0.32,
+      streamline: 0.42 + stroke.smoothing * 0.35,
+      easing: (t) => Math.sin((t * Math.PI) / 2),
+      simulatePressure: false,
+      start: { taper: isBrush ? stroke.size * 1.2 : stroke.size * 0.4, cap: true },
+      end: { taper: isBrush ? stroke.size * 2.2 : stroke.size * 0.85, cap: true },
+      last: !isActive,
+    });
+    return buildOutlinePath(outline);
   });
 
-  ctx.fill(buildOutlinePath(outline));
+  ctx.fill(path);
   ctx.restore();
 }
 

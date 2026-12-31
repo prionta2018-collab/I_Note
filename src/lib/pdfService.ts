@@ -317,7 +317,20 @@ export async function renderFullPageToCanvas(
   }
 
   ctx.restore();
-  return canvas;
+
+  // Apply page rotation (90°, 180°, 270°) to exported PNG/PDF output!
+  const rot = page.rotation || 0;
+  if (rot === 0) return canvas;
+
+  const swap = rot === 90 || rot === 270;
+  const out = document.createElement('canvas');
+  out.width = swap ? canvas.height : canvas.width;
+  out.height = swap ? canvas.width : canvas.height;
+  const octx = out.getContext('2d')!;
+  octx.translate(out.width / 2, out.height / 2);
+  octx.rotate((rot * Math.PI) / 180);
+  octx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  return out;
 }
 
 /** Export selected pages as a real multi-page PDF file using pdf-lib */
@@ -346,12 +359,13 @@ export async function exportNotebookToPdf(
     });
     const pngDataUrl = rendered.toDataURL('image/png');
     const pngImage = await pdfDoc.embedPng(pngDataUrl);
-    const pdfPage = pdfDoc.addPage([page.width, page.height]);
+    const swap = page.rotation === 90 || page.rotation === 270;
+    const pdfPage = pdfDoc.addPage([swap ? page.height : page.width, swap ? page.width : page.height]);
     pdfPage.drawImage(pngImage, {
       x: 0,
       y: 0,
-      width: page.width,
-      height: page.height,
+      width: pdfPage.getWidth(),
+      height: pdfPage.getHeight(),
     });
   }
 

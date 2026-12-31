@@ -7,9 +7,26 @@ import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
 import { StickerPicker } from './components/StickerPicker';
 import { ConflictModal } from './components/ConflictModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 export const App: React.FC = () => {
-  const { hydrated, hydrate, view, settings, toasts, dismissToast, undo, redo, updateTools } = useAppStore();
+  const {
+    hydrated,
+    hydrate,
+    view,
+    settings,
+    toasts,
+    dismissToast,
+    undo,
+    redo,
+    updateTools,
+    selection,
+    deleteSelection,
+    clearSelection,
+    activeModal,
+    setModal,
+    setView,
+  } = useAppStore();
 
   useEffect(() => {
     void hydrate();
@@ -39,7 +56,20 @@ export const App: React.FC = () => {
         else undo();
         return;
       }
+      if (e.key === 'Escape') {
+        if (activeModal) {
+          setModal(null);
+        } else if (selection.bounds) {
+          clearSelection();
+        }
+        return;
+      }
       if (view !== 'editor' || mod) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selection.bounds) {
+        e.preventDefault();
+        deleteSelection();
+        return;
+      }
       switch (e.key.toLowerCase()) {
         case 'p': updateTools({ activeTool: 'pen' }); break;
         case 'h': updateTools({ activeTool: 'highlighter' }); break;
@@ -52,7 +82,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, undo, redo, updateTools]);
+  }, [view, undo, redo, updateTools, activeModal, setModal, selection.bounds, clearSelection, deleteSelection]);
 
   if (!hydrated) {
     return (
@@ -65,7 +95,9 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-full w-full relative overflow-hidden">
-      {view === 'library' ? <LibraryView /> : <EditorView />}
+      <ErrorBoundary onReset={() => setView('library')}>
+        {view === 'library' ? <LibraryView /> : <EditorView />}
+      </ErrorBoundary>
 
       {/* Modals */}
       <NewNotebookModal />

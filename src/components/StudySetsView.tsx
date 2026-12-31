@@ -30,6 +30,7 @@ export const StudySetsView: React.FC = () => {
   const { studySets, saveStudySet, deleteStudySet, toast } = useAppStore();
   const [selectedSetId, setSelectedSetId] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [reviewQueue, setReviewQueue] = useState<Flashcard[]>([]);
   const [cardIdx, setCardIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [newDeckTitle, setNewDeckTitle] = useState('');
@@ -38,12 +39,7 @@ export const StudySetsView: React.FC = () => {
 
   const activeSet = studySets.find((s) => s.id === selectedSetId) ?? null;
 
-  const dueCards = useMemo(() => {
-    if (!activeSet) return [];
-    const now = Date.now();
-    const due = activeSet.cards.filter((c) => c.dueAt <= now);
-    return due.length ? due : activeSet.cards;
-  }, [activeSet]);
+  const currentReviewCard = reviewQueue[cardIdx] ?? null;
 
   const handleCreateDeck = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,7 +79,7 @@ export const StudySetsView: React.FC = () => {
 
   const handleGrade = async (quality: 0 | 2 | 4 | 5) => {
     if (!activeSet) return;
-    const card = dueCards[cardIdx];
+    const card = reviewQueue[cardIdx];
     if (!card) return;
     const updatedCard = scheduleSM2(card, quality);
     await saveStudySet({
@@ -91,8 +87,9 @@ export const StudySetsView: React.FC = () => {
       cards: activeSet.cards.map((c) => (c.id === card.id ? updatedCard : c)),
     });
     setFlipped(false);
-    if (cardIdx + 1 >= dueCards.length) {
+    if (cardIdx + 1 >= reviewQueue.length) {
       setReviewing(false);
+      setReviewQueue([]);
       setCardIdx(0);
       toast('Session complete! Great active recall.', 'success');
     } else {
@@ -179,6 +176,9 @@ export const StudySetsView: React.FC = () => {
             {activeSet.cards.length > 0 && (
               <button
                 onClick={() => {
+                  const now = Date.now();
+                  const due = activeSet.cards.filter((c) => c.dueAt <= now);
+                  setReviewQueue(due.length ? due : [...activeSet.cards]);
                   setCardIdx(0);
                   setFlipped(false);
                   setReviewing(true);
@@ -236,16 +236,19 @@ export const StudySetsView: React.FC = () => {
       )}
 
       {/* Fullscreen Flip Review Modal (Portal so backdrop covers entire app above blurred sidebar) */}
-      {reviewing && activeSet && dueCards[cardIdx] &&
+      {reviewing && activeSet && currentReviewCard &&
         createPortal(
           <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center p-6 bg-black/60 backdrop-blur-md">
           <div className="w-full max-w-xl space-y-5">
             <div className="flex items-center justify-between text-white">
               <div className="text-sm font-semibold">
-                {activeSet.title} · {cardIdx + 1} / {dueCards.length}
+                {activeSet.title} · {cardIdx + 1} / {reviewQueue.length}
               </div>
               <button
-                onClick={() => setReviewing(false)}
+                onClick={() => {
+                  setReviewing(false);
+                  setReviewQueue([]);
+                }}
                 className="p-2 rounded-full bg-white/15 hover:bg-white/25"
               >
                 <X className="w-4 h-4" />
@@ -261,7 +264,7 @@ export const StudySetsView: React.FC = () => {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-studio-accent mb-3">
                     Question
                   </span>
-                  <p className="text-xl font-semibold leading-relaxed">{dueCards[cardIdx].front}</p>
+                  <p className="text-xl font-semibold leading-relaxed">{currentReviewCard.front}</p>
                   <span className="mt-6 text-xs text-ink-subtle flex items-center gap-1">
                     <RotateCw className="w-3.5 h-3.5" /> Tap card to reveal answer
                   </span>
@@ -270,7 +273,7 @@ export const StudySetsView: React.FC = () => {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-white/75 mb-3">
                     Answer
                   </span>
-                  <p className="text-xl font-semibold leading-relaxed">{dueCards[cardIdx].back}</p>
+                  <p className="text-xl font-semibold leading-relaxed">{currentReviewCard.back}</p>
                 </div>
               </div>
             </div>

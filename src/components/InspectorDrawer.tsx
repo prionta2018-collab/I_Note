@@ -40,6 +40,12 @@ import {
   renderFullPageToCanvas,
 } from '../lib/pdfService';
 import { callGemini } from '../lib/aiService';
+import { downloadDriveFileBlob } from '../lib/googleDrive';
+import {
+  startLectureRecording,
+  stopLectureRecording,
+  togglePauseLectureRecording,
+} from '../lib/audioRecorder';
 import type { InspectorTab, Notebook, NotebookPage, PaperTemplate, PaperTheme, PdfOutlineItem } from '../types';
 
 export const InspectorDrawer: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebook, page }) => {
@@ -519,39 +525,51 @@ const AudioTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebo
   const {
     recording,
     audioSeekRequest,
-    setRecordingState,
-    addRecordingRecord,
+    driveAccessToken,
     deleteRecordingRecord,
     renameRecordingRecord,
     updateTools,
     toast,
   } = useAppStore();
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [speed, setSpeed] = useState(1);
 
+  // Revoke only the previous audio object URL without ever touching the recording timer!
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
   }, [audioUrl]);
+
+  const loadAudioBlob = async (recId: string): Promise<Blob | null> => {
+    let blob = await storage.getBlob(`audio:${recId}`);
+    if (!blob && driveAccessToken) {
+      const meta = notebook.recordings.find((r) => r.id === recId);
+      if (meta?.driveFileId) {
+        toast('Downloading audio from Google Drive…', 'info');
+        try {
+          blob = await downloadDriveFileBlob(driveAccessToken, meta.driveFileId);
+          await storage.saveBlob(`audio:${recId}`, blob, meta.mimeType || blob.type || 'audio/webm');
+        } catch {
+          return null;
+        }
+      }
+    }
+    return blob;
+  };
 
   // Honor Jump-to-Audio seek requests from tapped handwriting strokes!
   useEffect(() => {
     if (!audioSeekRequest) return;
     void (async () => {
-      const blob = await storage.getBlob(`audio:${audioSeekRequest.recordingId}`);
+      const blob = await loadAudioBlob(audioSeekRequest.recordingId);
       if (!blob) {
-        toast('Audio file not found locally', 'error');
+        toast('Audio file not found locally or in Drive', 'error');
         return;
       }
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
       const url = URL.createObjectURL(blob);
       setAudioUrl(url);
       setPlayingId(audioSeekRequest.recordingId);
@@ -567,89 +585,44 @@ const AudioTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebo
 
   const startRecording = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredMime = MediaRecorder.isTypeSupported('audio/mp4')
-        ? 'audio/mp4'
-        : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : '';
-      const rec = new MediaRecorder(stream, preferredMime ? { mimeType: preferredMime } : undefined);
-      const recId = makeId('aud');
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const mime = rec.mimeType || preferredMime || 'audio/webm';
-        const blob = new Blob(chunksRef.current, { type: mime });
-        await storage.saveBlob(`audio:${recId}`, blob, mime);
-        const durationMs = useAppStore.getState().recording.elapsedMs;
-        addRecordingRecord({
-          id: recId,
-          name: `Lecture ${notebook.recordings.length + 1}`,
-          mimeType: mime,
-          durationMs,
-          createdAt: Date.now(),
-          pageId: page.id,
-        });
-        setRecordingState({ active: false, paused: false, recordingId: null, elapsedMs: 0 });
-        toast('Audio saved & synced to your strokes', 'success');
-      };
-      rec.start(500);
-      mediaRecorderRef.current = rec;
-      const startedAt = Date.now();
-      setRecordingState({ active: true, paused: false, recordingId: recId, startedAt, elapsedMs: 0 });
-      timerRef.current = setInterval(() => {
-        const st = useAppStore.getState().recording;
-        if (st.active && !st.paused) {
-          setRecordingState({ elapsedMs: st.elapsedMs + 250 });
-        }
-      }, 250);
+      await startLectureRecording(notebook.id, page.id, notebook.recordings.length);
     } catch (err) {
       toast(`Microphone error: ${err instanceof Error ? err.message : 'Permission denied'}`, 'error');
     }
   };
 
   const stopRecording = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    mediaRecorderRef.current?.stop();
+    stopLectureRecording();
   };
 
   const togglePause = () => {
-    const rec = mediaRecorderRef.current;
-    if (!rec) return;
-    if (recording.paused) {
-      rec.resume();
-      setRecordingState({ paused: false });
-    } else {
-      rec.pause();
-      setRecordingState({ paused: true });
-    }
+    togglePauseLectureRecording();
   };
 
   const playRecording = async (recId: string) => {
-    const blob = await storage.getBlob(`audio:${recId}`);
+    const blob = await loadAudioBlob(recId);
     if (!blob) {
-      toast('Recording not found locally', 'error');
+      toast('Recording not found locally or in Drive', 'error');
       return;
     }
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
     const url = URL.createObjectURL(blob);
     setAudioUrl(url);
     setPlayingId(recId);
   };
 
   const downloadRecording = async (recId: string, name: string, mime: string) => {
-    const blob = await storage.getBlob(`audio:${recId}`);
-    if (!blob) return;
+    const blob = await loadAudioBlob(recId);
+    if (!blob) {
+      toast('Audio file unavailable', 'error');
+      return;
+    }
     const ext = mime.includes('mp4') ? 'm4a' : 'webm';
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${name}.${ext}`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

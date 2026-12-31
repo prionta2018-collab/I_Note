@@ -37,9 +37,11 @@ export const ExportModal: React.FC = () => {
   const handleExportPdf = async () => {
     setBusy(true);
     try {
+      // Only filter by current page's layer IDs when exporting the current page;
+      // multi-page exports use each page's own visible + includeInExport flags!
       const blob = await exportNotebookToPdf(notebook, {
         pageIds: pageScope === 'current' ? [activePage.id] : undefined,
-        layerFilter: selectedLayers ? layersSet : undefined,
+        layerFilter: pageScope === 'current' && selectedLayers ? layersSet : undefined,
         tapeMode,
         scale: 2,
       });
@@ -134,8 +136,10 @@ export const ExportModal: React.FC = () => {
 
           {/* Layer Selection */}
           <div>
-            <label className="font-semibold text-ink-muted block mb-2">Layers on Current Page</label>
-            <div className="space-y-1.5 max-h-32 overflow-y-auto thin-scroll">
+            <label className="font-semibold text-ink-muted block mb-2">
+              {pageScope === 'current' ? 'Layers on Current Page' : 'Layers (uses each page’s Export PDF setting)'}
+            </label>
+            <div className={`space-y-1.5 max-h-32 overflow-y-auto thin-scroll ${pageScope === 'all' ? 'opacity-55 pointer-events-none' : ''}`}>
               {activePage.layers.map((l) => (
                 <label key={l.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 cursor-pointer">
                   <input

@@ -152,10 +152,15 @@ export async function ensureDriveFolders(token: string): Promise<DriveFolderMap>
   const cached = (await storage.getDriveFolderIds()) as DriveFolderMap | null;
   if (cached?.root && cached?.notebooks && cached?.pdfs && cached?.audio && cached?.assets) {
     try {
-      await driveFetch(`${DRIVE_API}/files/${cached.root}?fields=id,trashed`, token);
-      return cached;
+      const checkRes = await driveFetch(`${DRIVE_API}/files/${cached.root}?fields=id,trashed`, token);
+      const checkData = (await checkRes.json()) as { id?: string; trashed?: boolean };
+      if (checkData.id && !checkData.trashed) {
+        return cached;
+      }
+      // Root folder was trashed in Drive; drop cached IDs and recreate cleanly
+      await storage.setDriveFolderIds(null);
     } catch {
-      // Folder may have been deleted; recreate cleanly
+      await storage.setDriveFolderIds(null);
     }
   }
 
@@ -215,7 +220,13 @@ export async function uploadNotebookToDrive(
   token: string,
   folders: DriveFolderMap,
   notebook: Notebook
-): Promise<{ driveFileId: string; modifiedTime: string }> {
+): Promise<{
+  driveFileId: string;
+  modifiedTime: string;
+  pdfDriveFileId?: string;
+  recordings: Notebook['recordings'];
+  pages: Notebook['pages'];
+}> {
   // Upload attached PDF once if missing driveFileId
   let pdfDriveFileId = notebook.pdfDriveFileId;
   if (notebook.pdfAssetKey && !pdfDriveFileId) {
@@ -234,8 +245,8 @@ export async function uploadNotebookToDrive(
     }
   }
 
-  // Upload any un-synced audio recordings
-  const updatedRecordings = [];
+  // Upload any un-synced audio recordings once
+  const updatedRecordings: Notebook['recordings'] = [];
   for (const rec of notebook.recordings) {
     if (rec.driveFileId) {
       updatedRecordings.push(rec);
@@ -259,10 +270,40 @@ export async function uploadNotebookToDrive(
     }
   }
 
+  // Upload any non-inline image blobs stored in IndexedDB into folders.assets once
+  const updatedPages: Notebook['pages'] = [];
+  for (const pg of notebook.pages) {
+    const updatedImages = [];
+    for (const im of pg.images) {
+      if (im.driveFileId || im.dataUrl || !im.assetKey.startsWith('img:')) {
+        updatedImages.push(im);
+        continue;
+      }
+      const imgBlob = await storage.getBlob(im.assetKey);
+      if (imgBlob) {
+        const ext = (imgBlob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        const uploadedImg = await uploadMultipart(
+          token,
+          {
+            name: `${im.id}.${ext}`,
+            parents: [folders.assets],
+            mimeType: imgBlob.type || 'image/png',
+          },
+          imgBlob
+        );
+        updatedImages.push({ ...im, driveFileId: uploadedImg.id });
+      } else {
+        updatedImages.push(im);
+      }
+    }
+    updatedPages.push({ ...pg, images: updatedImages });
+  }
+
   const payload: Notebook = {
     ...notebook,
     pdfDriveFileId,
     recordings: updatedRecordings,
+    pages: updatedPages,
   };
 
   const jsonBlob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
@@ -276,6 +317,9 @@ export async function uploadNotebookToDrive(
   return {
     driveFileId: result.id,
     modifiedTime: result.modifiedTime || new Date().toISOString(),
+    pdfDriveFileId,
+    recordings: updatedRecordings,
+    pages: updatedPages,
   };
 }
 
@@ -292,6 +336,24 @@ export async function downloadNotebookFromDrive(token: string, driveFileId: stri
       await storage.saveBlob(data.pdfAssetKey, pdfBlob, 'application/pdf');
     }
   }
+
+  // Ensure any remote-backed image assets are cached locally
+  for (const pg of data.pages ?? []) {
+    for (const im of pg.images ?? []) {
+      if (im.driveFileId && !im.dataUrl && im.assetKey) {
+        const existing = await storage.getBlob(im.assetKey);
+        if (!existing) {
+          try {
+            const imgBlob = await downloadDriveFileBlob(token, im.driveFileId);
+            await storage.saveBlob(im.assetKey, imgBlob, imgBlob.type || 'image/png');
+          } catch {
+            // Non-fatal: continue downloading notebook metadata
+          }
+        }
+      }
+    }
+  }
+
   return { ...data, driveFileId };
 }
 

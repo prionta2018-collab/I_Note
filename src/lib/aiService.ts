@@ -12,7 +12,7 @@ export async function callGemini(params: {
   if (!key) {
     throw new Error('Add your Gemini API key in Settings → AI Assistant to unlock handwriting OCR, summaries, math help, and AI flashcards.');
   }
-  const model = params.model?.trim() || 'gemini-2.0-flash';
+  const model = params.model?.trim() || 'gemini-2.5-flash';
   const parts: Array<Record<string, unknown>> = [{ text: params.prompt }];
 
   if (params.imagePngBase64) {

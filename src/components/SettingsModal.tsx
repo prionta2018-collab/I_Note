@@ -75,6 +75,23 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const exportFullZipBackup = async () => {
+    try {
+      toast('Building lossless .zip backup…', 'info');
+      const { exportWorkspaceToZip } = await import('../lib/backupZip');
+      const blob = await exportWorkspaceToZip({ notebooks, folders, studySets });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `I_Note_Full_Backup_${new Date().toISOString().slice(0, 10)}.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('Portable .zip backup downloaded (includes PDFs, audio & images)', 'success');
+    } catch (err) {
+      toast(`Backup failed: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error');
+    }
+  };
+
   const exportFullBackup = () => {
     const payload = {
       version: 1,
@@ -370,11 +387,25 @@ export const SettingsModal: React.FC = () => {
               </div>
               <div>
                 <label className="font-semibold text-ink-muted block mb-1">Model</label>
-                <input
-                  value={settings.geminiModel}
-                  onChange={(e) => updateSettings({ geminiModel: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 font-mono"
-                />
+                <div className="flex gap-2">
+                  <select
+                    value={['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'].includes(settings.geminiModel) ? settings.geminiModel : 'custom'}
+                    onChange={(e) => {
+                      if (e.target.value !== 'custom') updateSettings({ geminiModel: e.target.value });
+                    }}
+                    className="px-2.5 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 text-xs"
+                  >
+                    <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
+                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                    <option value="gemini-2.0-flash">gemini-2.0-flash (Legacy)</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                  <input
+                    value={settings.geminiModel}
+                    onChange={(e) => updateSettings({ geminiModel: e.target.value })}
+                    className="flex-1 px-3 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 font-mono text-xs"
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -400,12 +431,20 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <button
-                onClick={exportFullBackup}
-                className="w-full py-2.5 rounded-xl bg-studio-accent text-white font-semibold"
-              >
-                Download Full Workspace Backup (.json)
-              </button>
+              <div className="space-y-2">
+                <button
+                  onClick={() => void exportFullZipBackup()}
+                  className="w-full py-2.5 rounded-xl bg-studio-accent hover:bg-studio-accent-hover text-white font-semibold"
+                >
+                  Download Portable Full Backup (.zip — includes PDFs, Audio &amp; Images)
+                </button>
+                <button
+                  onClick={exportFullBackup}
+                  className="w-full py-2 rounded-xl bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 font-semibold"
+                >
+                  Download Metadata Only (.json)
+                </button>
+              </div>
               <p className="text-[11px] text-ink-subtle">
                 Tip for iPad: Open I_Note in Safari → Share → <strong>Add to Home Screen</strong> for the full-screen standalone app experience!
               </p>

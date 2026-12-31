@@ -151,6 +151,7 @@ export interface ImageObject {
   /** Local blob key in IndexedDB (`asset:<id>`) or dataUrl for small inline SVG stickers */
   assetKey: string;
   dataUrl?: string;
+  driveFileId?: string;
   isSticker?: boolean;
   x: number;
   y: number;

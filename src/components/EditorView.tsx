@@ -10,10 +10,13 @@ import {
   Maximize2,
   Minimize2,
   PanelRight,
+  Pause,
+  Play,
   Plus,
   Redo2,
   RefreshCw,
   Settings,
+  Square,
   Undo2,
   X,
   ZoomIn,
@@ -25,6 +28,8 @@ import { Toolbar } from './Toolbar';
 import { InspectorDrawer } from './InspectorDrawer';
 import { ZoomWindow } from './ZoomWindow';
 import { PAPER_THEMES } from '../lib/templates';
+import { formatDuration } from '../lib/id';
+import { stopLectureRecording, togglePauseLectureRecording } from '../lib/audioRecorder';
 
 function useIsPortrait(): boolean {
   const [portrait, setPortrait] = useState<boolean>(() =>
@@ -54,6 +59,7 @@ export const EditorView: React.FC = () => {
     inspectorOpen,
     presentationMode,
     settings,
+    recording,
     syncStatus,
     driveAccessToken,
     historyVersion,
@@ -239,8 +245,28 @@ export const EditorView: React.FC = () => {
               </button>
             </div>
 
-            {/* Right: Zoom, Sync, Export, Layers, Inspector, Present, Settings */}
+            {/* Right: Persistent Recording Pill, Zoom, Sync, Export, Layers, Inspector, Present, Settings */}
             <div className="flex items-center gap-1 shrink-0">
+              {recording.active && (
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-600 dark:text-rose-300 text-[11px] font-semibold mr-1">
+                  <span className={`w-2 h-2 rounded-full bg-rose-500 ${recording.paused ? '' : 'animate-pulse-rec'}`} />
+                  <span className="font-mono tabular-nums">{formatDuration(recording.elapsedMs)}</span>
+                  <button
+                    onClick={() => togglePauseLectureRecording()}
+                    className="p-0.5 rounded hover:bg-rose-500/20"
+                    title={recording.paused ? 'Resume recording' : 'Pause recording'}
+                  >
+                    {recording.paused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3 fill-current" />}
+                  </button>
+                  <button
+                    onClick={() => stopLectureRecording()}
+                    className="p-0.5 rounded hover:bg-rose-500/20"
+                    title="Stop recording"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                  </button>
+                </div>
+              )}
               <div className="hidden md:flex items-center bg-black/5 dark:bg-white/8 rounded-xl px-1">
                 <button
                   onClick={() => setEditorZoom(editorZoom - 0.15)}
@@ -371,6 +397,9 @@ export const EditorView: React.FC = () => {
             >
               {notebook.pages.map((p, idx) => {
                 const isActive = p.id === page.id;
+                const swapRot = p.rotation === 90 || p.rotation === 270;
+                const boxW = (swapRot ? p.height : p.width) * editorZoom;
+                const boxH = (swapRot ? p.width : p.height) * editorZoom;
                 // Keep heavy multi-canvas stages mounted within ±3 pages of the active page so huge PDFs stay silky fast on iPad
                 const shouldMountCanvas =
                   notebook.type === 'whiteboard' ||
@@ -387,11 +416,11 @@ export const EditorView: React.FC = () => {
                     }}
                     className="relative flex flex-col items-center scroll-mt-4"
                   >
-                    {/* Scaled page box */}
+                    {/* Scaled & rotation-aware page box */}
                     <div
                       style={{
-                        width: `${p.width * editorZoom}px`,
-                        height: `${p.height * editorZoom}px`,
+                        width: `${boxW}px`,
+                        height: `${boxH}px`,
                       }}
                       className={`relative transition-shadow ${
                         isActive ? 'ring-2 ring-studio-accent/25 rounded-sm' : ''
@@ -410,8 +439,8 @@ export const EditorView: React.FC = () => {
                         <div
                           onClick={() => scrollToPage(p.id)}
                           style={{
-                            width: `${p.width * editorZoom}px`,
-                            height: `${p.height * editorZoom}px`,
+                            width: `${boxW}px`,
+                            height: `${boxH}px`,
                             backgroundColor: PAPER_THEMES[p.paperTheme]?.bg ?? '#FFFFFF',
                           }}
                           className="shadow-paper rounded-sm flex items-center justify-center text-sm text-ink-subtle cursor-pointer"
@@ -452,7 +481,7 @@ export const EditorView: React.FC = () => {
           </div>
 
           {/* Close-up Zoom Writing Window */}
-          {!presentationMode && <ZoomWindow page={page} />}
+          {!presentationMode && <ZoomWindow page={page} pdfAssetKey={notebook.pdfAssetKey} />}
 
           {/* Quiet Floating Bottom Status Pill */}
           {!presentationMode && settings.showStatusPill && !settings.showZoomWindow && (

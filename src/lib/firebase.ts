@@ -1,4 +1,4 @@
-import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -24,9 +24,8 @@ export interface FirebaseWebConfig {
 const TOKEN_STORAGE_KEY = 'inote_gdrive_access_token';
 const TOKEN_EXP_KEY = 'inote_gdrive_token_exp';
 
-let firebaseApp: FirebaseApp | null = null;
-let firebaseAuth: Auth | null = null;
-let activeConfigKey = '';
+const appCache = new Map<string, FirebaseApp>();
+const authCache = new Map<string, Auth>();
 
 export function resolveFirebaseConfig(override?: FirebaseWebConfig): FirebaseWebConfig | null {
   if (override?.apiKey && override?.authDomain && override?.projectId && override?.appId) {
@@ -46,23 +45,26 @@ export function resolveFirebaseConfig(override?: FirebaseWebConfig): FirebaseWeb
   return null;
 }
 
+/**
+ * Use named Firebase app instances keyed by config so runtime config changes
+ * never race with an unawaited deleteApp().
+ */
 export function getFirebaseAuth(override?: FirebaseWebConfig): Auth | null {
   const cfg = resolveFirebaseConfig(override);
   if (!cfg) return null;
 
-  const key = `${cfg.projectId}:${cfg.apiKey}`;
-  if (firebaseAuth && activeConfigKey === key) return firebaseAuth;
+  const key = `inote_${cfg.projectId}_${cfg.apiKey.slice(-8)}`;
+  const cachedAuth = authCache.get(key);
+  if (cachedAuth) return cachedAuth;
 
-  if (firebaseApp && activeConfigKey !== key) {
-    void deleteApp(firebaseApp);
-    firebaseApp = null;
-    firebaseAuth = null;
+  let app = appCache.get(key) ?? getApps().find((a) => a.name === key);
+  if (!app) {
+    app = initializeApp(cfg, key);
   }
-
-  firebaseApp = getApps().length > 0 ? getApps()[0] : initializeApp(cfg);
-  firebaseAuth = getAuth(firebaseApp);
-  activeConfigKey = key;
-  return firebaseAuth;
+  appCache.set(key, app);
+  const auth = getAuth(app);
+  authCache.set(key, auth);
+  return auth;
 }
 
 export function saveAccessToken(token: string, expiresInSec = 3500) {

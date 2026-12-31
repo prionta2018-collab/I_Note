@@ -333,7 +333,7 @@ export const LibraryView: React.FC = () => {
       <input
         ref={jsonInputRef}
         type="file"
-        accept="application/json,.json"
+        accept="application/json,.json,application/zip,.zip"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -519,7 +519,7 @@ export const LibraryView: React.FC = () => {
               className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-medium text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8 transition"
             >
               <Upload className="w-3.5 h-3.5" />
-              Import .inote.json Backup
+              Import .zip / .json Backup
             </button>
             {cloudUser && (
               <div className="px-3 py-1.5 flex items-center gap-2 rounded-xl bg-black/4 dark:bg-white/5">

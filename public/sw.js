@@ -1,4 +1,4 @@
-const CACHE_NAME = 'inote-shell-v3';
+const CACHE_NAME = 'inote-shell-v4';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -29,7 +29,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for navigation (index.html), cache-first for versioned static assets
+  // Network-first for navigation (index.html), fallback to cached shell HTML offline
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -43,6 +43,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Cache-first for static assets; never return index.html for failed JS/CSS/image requests!
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;
@@ -54,7 +55,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match('/index.html'));
+        .catch(() => Response.error());
     })
   );
 });

@@ -1,16 +1,18 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, CornerDownLeft, Minus, Plus, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { detectPressureVariance, renderShape, renderStroke, smoothPoint } from '../lib/inkEngine';
 import { renderTemplateToCanvas } from '../lib/templates';
+import { getOrLoadPdfFromStorage, renderPdfPageToCanvas } from '../lib/pdfService';
 import { makeId } from '../lib/id';
 import type { NotebookPage, Stroke, StrokePoint } from '../types';
 
 interface ZoomWindowProps {
   page: NotebookPage;
+  pdfAssetKey?: string;
 }
 
-export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
+export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => {
   const {
     settings,
     tools,
@@ -21,6 +23,8 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
   } = useAppStore();
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const bgCacheRef = useRef<HTMLCanvasElement | null>(null);
+  const bgCacheKeyRef = useRef('');
   const liveStrokeRef = useRef<Stroke | null>(null);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -35,7 +39,14 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
     }
   }, [targetHeight, zoomBox.height, setZoomBox]);
 
-  const drawWindow = () => {
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current);
+    };
+  }, []);
+
+  // Cache rendered background (PDF page or template) offscreen so ZoomWindow draws crisply on PDFs too!
+  const drawWindow = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -49,7 +60,11 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
     ctx.scale(scale, scale);
     ctx.translate(-zoomBox.x, -zoomBox.y);
 
-    renderTemplateToCanvas(ctx, page.width, page.height, page.template, page.paperTheme);
+    if (bgCacheRef.current) {
+      ctx.drawImage(bgCacheRef.current, 0, 0, page.width, page.height);
+    } else {
+      renderTemplateToCanvas(ctx, page.width, page.height, page.template, page.paperTheme);
+    }
 
     for (const layer of page.layers) {
       if (!layer.visible) continue;
@@ -73,7 +88,6 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
 
     ctx.restore();
 
-    // Auto-advance margin guide on right edge
     if (settings.zoomAutoAdvance) {
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -87,11 +101,51 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
       ctx.stroke();
       ctx.restore();
     }
-  };
+  }, [boxHeight, page, scale, settings.zoomAutoAdvance, viewWidth, zoomBox.x, zoomBox.y]);
 
   useEffect(() => {
-    drawWindow();
-  });
+    if (!settings.showZoomWindow) return;
+    const key = `${pdfAssetKey || 'tpl'}|${page.pdfPageNumber || 0}|${page.template}|${page.paperTheme}|${page.width}x${page.height}`;
+    if (bgCacheKeyRef.current === key && bgCacheRef.current) {
+      drawWindow();
+      return;
+    }
+
+    let cancelled = false;
+    const off = document.createElement('canvas');
+    const bgDpr = 2;
+    off.width = Math.round(page.width * bgDpr);
+    off.height = Math.round(page.height * bgDpr);
+
+    const buildBg = async () => {
+      if (pdfAssetKey && page.pdfPageNumber) {
+        const doc = await getOrLoadPdfFromStorage(pdfAssetKey);
+        if (doc && !cancelled) {
+          await renderPdfPageToCanvas(doc, page.pdfPageNumber, off, page.width, page.height, bgDpr);
+          bgCacheRef.current = off;
+          bgCacheKeyRef.current = key;
+          drawWindow();
+          return;
+        }
+      }
+      if (!cancelled) {
+        const octx = off.getContext('2d')!;
+        octx.scale(bgDpr, bgDpr);
+        renderTemplateToCanvas(octx, page.width, page.height, page.template, page.paperTheme);
+        bgCacheRef.current = off;
+        bgCacheKeyRef.current = key;
+        drawWindow();
+      }
+    };
+    void buildBg();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.showZoomWindow, pdfAssetKey, page.pdfPageNumber, page.template, page.paperTheme, page.width, page.height, drawWindow]);
+
+  useEffect(() => {
+    if (settings.showZoomWindow) drawWindow();
+  }, [settings.showZoomWindow, drawWindow]);
 
   if (!settings.showZoomWindow) return null;
 
@@ -157,7 +211,6 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
     liveStrokeRef.current = null;
     addStroke(stroke);
 
-    // Auto-advance if stroke ended in the shaded right margin
     const lastPt = stroke.points[stroke.points.length - 1];
     if (settings.zoomAutoAdvance && lastPt && lastPt.x > zoomBox.x + zoomBox.width * 0.76) {
       autoAdvanceTimerRef.current = setTimeout(() => {
@@ -197,11 +250,7 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            onClick={stepLeft}
-            className="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10"
-            title="Move left"
-          >
+          <button onClick={stepLeft} className="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10" title="Move left">
             <ChevronLeft className="w-4 h-4" />
           </button>
           <button
@@ -211,11 +260,7 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
           >
             <CornerDownLeft className="w-3 h-3" /> Return
           </button>
-          <button
-            onClick={stepRight}
-            className="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10"
-            title="Move right"
-          >
+          <button onClick={stepRight} className="p-1 rounded hover:bg-black/8 dark:hover:bg-white/10" title="Move right">
             <ChevronRight className="w-4 h-4" />
           </button>
           <button

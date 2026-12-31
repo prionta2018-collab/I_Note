@@ -102,7 +102,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showStatusPill: true,
   showGridView: true,
   geminiApiKey: '',
-  geminiModel: 'gemini-2.0-flash',
+  geminiModel: 'gemini-2.5-flash',
 };
 
 const EMPTY_SELECTION: SelectionState = {
@@ -128,6 +128,35 @@ interface HistoryStacks {
 const historyMap = new Map<string, HistoryStacks>();
 const MAX_HISTORY = 45;
 const driveSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const dirtyNotebookIds = new Set<string>();
+let globalListenersBound = false;
+
+function scheduleNotebookSave(nb: Notebook, immediate = false) {
+  dirtyNotebookIds.add(nb.id);
+  const prev = saveTimers.get(nb.id);
+  if (prev) clearTimeout(prev);
+  if (immediate) {
+    saveTimers.delete(nb.id);
+    void storage.saveNotebook(nb);
+    return;
+  }
+  const timer = setTimeout(() => {
+    saveTimers.delete(nb.id);
+    void storage.saveNotebook(nb);
+  }, 450);
+  saveTimers.set(nb.id, timer);
+}
+
+function flushPendingSaves(notebooks: Notebook[]) {
+  if (saveTimers.size === 0) return;
+  for (const [nbId, timer] of saveTimers.entries()) {
+    clearTimeout(timer);
+    saveTimers.delete(nbId);
+    const nb = notebooks.find((n) => n.id === nbId);
+    if (nb) void storage.saveNotebook(nb);
+  }
+}
 
 function pushHistory(nb: Notebook) {
   const stack = historyMap.get(nb.id) ?? { past: [], future: [] };
@@ -272,6 +301,7 @@ interface AppState {
 
   // Canvas Mutations (with Undo/Redo history)
   mutateActivePage: (fn: (page: NotebookPage) => void, recordHistory?: boolean) => void;
+  pushActiveHistorySnapshot: () => void;
   addStroke: (stroke: Stroke) => void;
   addShape: (shape: ShapeObject) => void;
   addText: (text: TextObject) => void;
@@ -391,15 +421,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       }
 
-      window.addEventListener('online', () => {
-        if (get().driveAccessToken) {
-          set({ syncStatus: 'pending', syncMessage: 'Back online — ready to sync' });
-          void get().syncAllWithDrive(false);
-        }
-      });
-      window.addEventListener('offline', () => {
-        set({ syncStatus: 'offline', syncMessage: 'Offline — saving locally' });
-      });
+      if (!globalListenersBound) {
+        globalListenersBound = true;
+        window.addEventListener('online', () => {
+          if (get().driveAccessToken) {
+            set({ syncStatus: 'pending', syncMessage: 'Back online — ready to sync' });
+            void get().syncAllWithDrive(false);
+          }
+        });
+        window.addEventListener('offline', () => {
+          set({ syncStatus: 'offline', syncMessage: 'Offline — saving locally' });
+        });
+        const flush = () => flushPendingSaves(get().notebooks);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') flush();
+        });
+        window.addEventListener('pagehide', flush);
+      }
     } catch (err) {
       console.error('Hydration failed', err);
       set({ hydrated: true });
@@ -495,15 +533,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteFolder: async (id) => {
-    const notebooksToUpdate = get().notebooks.filter((n) => n.folderId === id);
-    const updated = get().notebooks.map((n) => (n.folderId === id ? { ...n, folderId: null } : n));
+    const allFolders = get().folders;
+    const toRemove = new Set<string>([id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const f of allFolders) {
+        if (f.parentId && toRemove.has(f.parentId) && !toRemove.has(f.id)) {
+          toRemove.add(f.id);
+          added = true;
+        }
+      }
+    }
+    const notebooksToUpdate = get().notebooks.filter((n) => n.folderId && toRemove.has(n.folderId));
+    const updated = get().notebooks.map((n) => (n.folderId && toRemove.has(n.folderId) ? { ...n, folderId: null } : n));
     set((s) => ({
-      folders: s.folders.filter((f) => f.id !== id && f.parentId !== id),
+      folders: s.folders.filter((f) => !toRemove.has(f.id)),
       notebooks: updated,
-      libraryFilter: s.libraryFilter.kind === 'folder' && s.libraryFilter.folderId === id ? { kind: 'all' } : s.libraryFilter,
+      libraryFilter: s.libraryFilter.kind === 'folder' && toRemove.has(s.libraryFilter.folderId) ? { kind: 'all' } : s.libraryFilter,
     }));
-    await storage.deleteFolder(id);
-    await Promise.all(notebooksToUpdate.map((n) => storage.saveNotebook({ ...n, folderId: null })));
+    await Promise.all([
+      ...Array.from(toRemove).map((fid) => storage.deleteFolder(fid)),
+      ...notebooksToUpdate.map((n) => storage.saveNotebook({ ...n, folderId: null })),
+    ]);
   },
 
   createNotebook: async (opts) => {
@@ -609,6 +661,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   importBackupJson: async (file) => {
     try {
+      if (file.name.toLowerCase().endsWith('.zip') || file.type === 'application/zip') {
+        const { importWorkspaceFromZip } = await import('../lib/backupZip');
+        await importWorkspaceFromZip(file);
+        await get().hydrate();
+        get().toast('Portable ZIP backup restored successfully', 'success');
+        return;
+      }
       const text = await file.text();
       const parsed = JSON.parse(text);
       if (parsed?.pages && parsed?.title) {
@@ -669,9 +728,41 @@ export const useAppStore = create<AppState>((set, get) => ({
       title: `${src.title} Copy`,
       driveFileId: undefined,
       driveModifiedTime: undefined,
+      pdfDriveFileId: undefined,
       createdAt: now,
       updatedAt: now,
     };
+    // Clone PDF, audio, and non-inline image blobs so deleting either notebook never breaks the other!
+    if (src.pdfAssetKey) {
+      const pdfBlob = await storage.getBlob(src.pdfAssetKey);
+      if (pdfBlob) {
+        const newPdfKey = `pdf:${makeId('file')}`;
+        await storage.saveBlob(newPdfKey, pdfBlob, 'application/pdf');
+        copy.pdfAssetKey = newPdfKey;
+      }
+    }
+    const nextRecordings: AudioRecording[] = [];
+    for (const r of copy.recordings) {
+      const newRecId = makeId('aud');
+      const oldBlob = await storage.getBlob(`audio:${r.id}`);
+      if (oldBlob) await storage.saveBlob(`audio:${newRecId}`, oldBlob, r.mimeType);
+      nextRecordings.push({ ...r, id: newRecId, driveFileId: undefined });
+    }
+    copy.recordings = nextRecordings;
+    for (const pg of copy.pages) {
+      for (const im of pg.images) {
+        im.driveFileId = undefined;
+        if (!im.dataUrl && im.assetKey.startsWith('img:')) {
+          const imgBlob = await storage.getBlob(im.assetKey);
+          if (imgBlob) {
+            const newImgKey = `img:${makeId('pic')}`;
+            await storage.saveBlob(newImgKey, imgBlob, imgBlob.type);
+            im.assetKey = newImgKey;
+          }
+        }
+      }
+    }
+    dirtyNotebookIds.add(copy.id);
     set((s) => ({ notebooks: [copy, ...s.notebooks] }));
     await storage.saveNotebook(copy);
     get().toast(`Duplicated "${src.title}"`, 'success');
@@ -690,13 +781,40 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   permanentlyDeleteNotebook: async (id) => {
     const target = get().notebooks.find((n) => n.id === id);
+    const pendingSave = saveTimers.get(id);
+    if (pendingSave) {
+      clearTimeout(pendingSave);
+      saveTimers.delete(id);
+    }
+    dirtyNotebookIds.delete(id);
+    historyMap.delete(id);
     set((s) => ({
       notebooks: s.notebooks.filter((n) => n.id !== id),
       openTabIds: s.openTabIds.filter((t) => t !== id),
     }));
     await storage.deleteNotebook(id);
-    if (target?.pdfAssetKey) await storage.deleteBlob(target.pdfAssetKey);
+    if (target?.pdfAssetKey) {
+      await storage.deleteBlob(target.pdfAssetKey);
+      const { clearPdfCache } = await import('../lib/pdfService');
+      clearPdfCache(target.pdfAssetKey);
+    }
     for (const r of target?.recordings ?? []) await storage.deleteBlob(`audio:${r.id}`);
+    // Purge non-shared image blobs referenced by this notebook
+    const remainingAssetKeys = new Set<string>();
+    for (const nb of get().notebooks) {
+      for (const pg of nb.pages) {
+        for (const im of pg.images) {
+          if (im.assetKey) remainingAssetKeys.add(im.assetKey);
+        }
+      }
+    }
+    for (const pg of target?.pages ?? []) {
+      for (const im of pg.images) {
+        if (im.assetKey && im.assetKey.startsWith('img:') && !remainingAssetKeys.has(im.assetKey)) {
+          await storage.deleteBlob(im.assetKey);
+        }
+      }
+    }
     const token = get().driveAccessToken;
     if (token && target?.driveFileId) {
       void trashDriveFile(token, target.driveFileId).catch(() => {});
@@ -704,7 +822,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().toast('Deleted permanently', 'info');
   },
 
-  // Helper applied inside page mutators
+  // Helper applied inside page mutators (debounced IndexedDB writes keep 60-120Hz gestures silky smooth!)
   mutateActivePage: (fn, recordHistory = true) => {
     const { activeNotebookId, activePageId, notebooks } = get();
     if (!activeNotebookId || !activePageId) return;
@@ -724,8 +842,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       notebooks: s.notebooks.map((item) => (item.id === nb.id ? updatedNb : item)),
       historyVersion: s.historyVersion + 1,
     }));
-    void storage.saveNotebook(updatedNb);
+    scheduleNotebookSave(updatedNb);
     get().scheduleDriveSync(nb.id);
+  },
+
+  pushActiveHistorySnapshot: () => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    pushHistory(nb);
+    set((s) => ({ historyVersion: s.historyVersion + 1 }));
   },
 
   addPage: (afterPageId, template, paperTheme) => {
@@ -1113,7 +1238,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   undo: () => {
-    const { activeNotebookId, notebooks } = get();
+    const { activeNotebookId, activePageId, notebooks } = get();
     if (!activeNotebookId) return;
     const stack = historyMap.get(activeNotebookId);
     if (!stack || stack.past.length === 0) return;
@@ -1122,18 +1247,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     stack.future.push(structuredClone(nb.pages));
     const prevPages = stack.past.pop()!;
     const updated = { ...nb, pages: prevPages, updatedAt: Date.now() };
+    const safePageId = prevPages.some((p) => p.id === activePageId) ? activePageId : prevPages[0]?.id ?? null;
     set((s) => ({
       notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      activePageId: safePageId,
       selection: EMPTY_SELECTION,
       historyVersion: s.historyVersion + 1,
     }));
-    void storage.saveNotebook(updated);
+    scheduleNotebookSave(updated);
     get().scheduleDriveSync(nb.id);
     get().toast('Undo', 'info');
   },
 
   redo: () => {
-    const { activeNotebookId, notebooks } = get();
+    const { activeNotebookId, activePageId, notebooks } = get();
     if (!activeNotebookId) return;
     const stack = historyMap.get(activeNotebookId);
     if (!stack || stack.future.length === 0) return;
@@ -1142,12 +1269,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     stack.past.push(structuredClone(nb.pages));
     const nextPages = stack.future.pop()!;
     const updated = { ...nb, pages: nextPages, updatedAt: Date.now() };
+    const safePageId = nextPages.some((p) => p.id === activePageId) ? activePageId : nextPages[0]?.id ?? null;
     set((s) => ({
       notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      activePageId: safePageId,
       selection: EMPTY_SELECTION,
       historyVersion: s.historyVersion + 1,
     }));
-    void storage.saveNotebook(updated);
+    scheduleNotebookSave(updated);
     get().scheduleDriveSync(nb.id);
     get().toast('Redo', 'info');
   },
@@ -1254,6 +1383,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   scheduleDriveSync: (notebookId) => {
+    dirtyNotebookIds.add(notebookId);
     const { driveAccessToken, settings } = get();
     if (!driveAccessToken || !settings.autoSaveDrive || !navigator.onLine) return;
     set({ syncStatus: 'pending', syncMessage: 'Changes pending sync…' });
@@ -1268,7 +1398,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           set({ syncStatus: 'syncing', syncMessage: `Syncing "${nb.title}"…` });
           const folders = await ensureDriveFolders(token);
           const result = await uploadNotebookToDrive(token, folders, nb);
-          const syncedNb = { ...nb, driveFileId: result.driveFileId, driveModifiedTime: result.modifiedTime };
+          // Persist returned pdfDriveFileId, recordings driveFileIds & image driveFileIds so future syncs never re-upload duplicates!
+          const syncedNb: Notebook = {
+            ...nb,
+            driveFileId: result.driveFileId,
+            driveModifiedTime: result.modifiedTime,
+            pdfDriveFileId: result.pdfDriveFileId,
+            recordings: result.recordings,
+            pages: result.pages,
+          };
+          dirtyNotebookIds.delete(nb.id);
           set((s) => ({
             notebooks: s.notebooks.map((x) => (x.id === nb.id ? syncedNb : x)),
             syncStatus: 'synced',
@@ -1300,13 +1439,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     try {
+      flushPendingSaves(get().notebooks);
       set({ syncStatus: 'syncing', syncMessage: 'Syncing with Google Drive…' });
       const driveFolders = await ensureDriveFolders(token);
+      let manifestChanged = false;
 
       if (pullRemote) {
         const manifest = await fetchManifestFromDrive(token, driveFolders);
         if (manifest) {
-          // Merge folders & study sets gently
           const folderIds = new Set(get().folders.map((f) => f.id));
           for (const rf of manifest.folders ?? []) {
             if (!folderIds.has(rf.id)) {
@@ -1328,65 +1468,97 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nbId = rf.name.replace(/\.inote\.json$/, '');
           const local = get().notebooks.find((n) => n.id === nbId);
           const remoteTs = Date.parse(rf.modifiedTime);
+
           if (!local) {
             const downloaded = await downloadNotebookFromDrive(token, rf.id);
             downloaded.driveModifiedTime = rf.modifiedTime;
+            dirtyNotebookIds.delete(downloaded.id);
             await storage.saveNotebook(downloaded);
             set((s) => ({ notebooks: [downloaded, ...s.notebooks] }));
-          } else if (
-            local.driveModifiedTime &&
-            rf.modifiedTime !== local.driveModifiedTime &&
-            local.updatedAt > Date.parse(local.driveModifiedTime) + 5000 &&
-            remoteTs > Date.parse(local.driveModifiedTime) + 5000
-          ) {
-            const remoteNb = await downloadNotebookFromDrive(token, rf.id);
-            set({
-              syncConflict: {
-                notebookId: local.id,
-                notebookTitle: local.title,
-                localUpdatedAt: local.updatedAt,
-                remoteModifiedTime: rf.modifiedTime,
-                remoteNotebook: remoteNb,
-              },
-              syncStatus: 'pending',
-              syncMessage: `Conflict detected for "${local.title}"`,
-            });
-            return;
+            manifestChanged = true;
+          } else {
+            const lastSyncTs = local.driveModifiedTime ? Date.parse(local.driveModifiedTime) : 0;
+            const localModified =
+              dirtyNotebookIds.has(local.id) || (lastSyncTs > 0 && local.updatedAt > lastSyncTs + 5000);
+            const remoteModified = rf.modifiedTime !== local.driveModifiedTime && remoteTs > lastSyncTs + 5000;
+
+            if (localModified && remoteModified) {
+              // True two-way conflict -> prompt user cleanly!
+              const remoteNb = await downloadNotebookFromDrive(token, rf.id);
+              set({
+                syncConflict: {
+                  notebookId: local.id,
+                  notebookTitle: local.title,
+                  localUpdatedAt: local.updatedAt,
+                  remoteModifiedTime: rf.modifiedTime,
+                  remoteNotebook: remoteNb,
+                },
+                syncStatus: 'pending',
+                syncMessage: `Conflict detected for "${local.title}"`,
+              });
+              return;
+            } else if (!localModified && (remoteModified || (!local.driveFileId && remoteTs > local.updatedAt))) {
+              // Remote fast-forward pull: never overwrite newer remote edits made on another device!
+              const remoteNb = await downloadNotebookFromDrive(token, rf.id);
+              const merged = { ...remoteNb, driveFileId: rf.id, driveModifiedTime: rf.modifiedTime };
+              dirtyNotebookIds.delete(merged.id);
+              await storage.saveNotebook(merged);
+              set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === merged.id ? merged : n)) }));
+              manifestChanged = true;
+            }
           }
         }
       }
 
-      // Upload all local notebooks
-      const updatedList: Notebook[] = [];
+      // True incremental sync: only upload notebooks that are dirty or have never been uploaded yet!
+      const updatedMap = new Map(get().notebooks.map((n) => [n.id, n]));
+      let uploadedCount = 0;
       for (const nb of get().notebooks) {
+        if (!dirtyNotebookIds.has(nb.id) && nb.driveFileId && nb.driveModifiedTime) continue;
         const res = await uploadNotebookToDrive(token, driveFolders, nb);
-        const synced = { ...nb, driveFileId: res.driveFileId, driveModifiedTime: res.modifiedTime };
+        const synced: Notebook = {
+          ...nb,
+          driveFileId: res.driveFileId,
+          driveModifiedTime: res.modifiedTime,
+          pdfDriveFileId: res.pdfDriveFileId,
+          recordings: res.recordings,
+          pages: res.pages,
+        };
+        dirtyNotebookIds.delete(nb.id);
         await storage.saveNotebook(synced);
-        updatedList.push(synced);
+        updatedMap.set(synced.id, synced);
+        uploadedCount++;
+        manifestChanged = true;
       }
 
-      const manifest: DriveManifest = {
-        version: 1,
-        updatedAt: Date.now(),
-        folders: get().folders,
-        studySets: get().studySets,
-        notebookIndex: updatedList.map((n) => ({
-          id: n.id,
-          title: n.title,
-          driveFileId: n.driveFileId!,
-          updatedAt: n.updatedAt,
-          trashed: n.trashed,
-        })),
-      };
-      await uploadManifestToDrive(token, driveFolders, manifest);
+      const updatedList = Array.from(updatedMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+
+      if (manifestChanged || uploadedCount > 0) {
+        const manifest: DriveManifest = {
+          version: 1,
+          updatedAt: Date.now(),
+          folders: get().folders,
+          studySets: get().studySets,
+          notebookIndex: updatedList
+            .filter((n) => Boolean(n.driveFileId))
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              driveFileId: n.driveFileId!,
+              updatedAt: n.updatedAt,
+              trashed: n.trashed,
+            })),
+        };
+        await uploadManifestToDrive(token, driveFolders, manifest);
+      }
 
       set({
-        notebooks: updatedList.sort((a, b) => b.updatedAt - a.updatedAt),
+        notebooks: updatedList,
         syncStatus: 'synced',
-        syncMessage: 'All notes synced to Google Drive',
+        syncMessage: uploadedCount > 0 ? `Synced ${uploadedCount} updated note${uploadedCount === 1 ? '' : 's'}` : 'All notes up to date with Google Drive',
         lastSyncedAt: Date.now(),
       });
-      get().toast('Synced with Google Drive', 'success');
+      get().toast(uploadedCount > 0 ? `Synced ${uploadedCount} note${uploadedCount === 1 ? '' : 's'} with Drive` : 'Drive is up to date', 'success');
     } catch (err) {
       if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
         clearAccessToken();

@@ -131,6 +131,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     addTape,
     toggleTapeReveal,
     mutateActivePage,
+    pushActiveHistorySnapshot,
     deleteSelection,
     recolorSelection,
     duplicateSelection,
@@ -464,9 +465,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const toPagePoint = (clientX: number, clientY: number, pressure = 0.5, tiltX = 0, tiltY = 0, time = Date.now()): StrokePoint => {
     const rect = stageRef.current!.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    // Invert page rotation (0 / 90 / 180 / 270) and scale around the page center!
+    const rad = (-(page.rotation || 0) * Math.PI) / 180;
+    const dx = (clientX - cx) / zoom;
+    const dy = (clientY - cy) / zoom;
+    const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
     return {
-      x: (clientX - rect.left) / zoom,
-      y: (clientY - rect.top) / zoom,
+      x: rx + page.width / 2,
+      y: ry + page.height / 2,
       pressure: pressure > 0 ? pressure : 0.5,
       tiltX,
       tiltY,
@@ -504,50 +513,69 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const activeLayer = page.layers.find((l) => l.id === page.activeLayerId);
     if (activeLayer?.locked) return;
 
+    // Fast read-only hit-test BEFORE calling mutateActivePage so empty-space swipes do zero cloning & zero IndexedDB writes!
+    const hitsStroke = page.strokes.some(
+      (s) =>
+        s.layerId === page.activeLayerId &&
+        (!tools.eraserHighlightOnly || s.kind === 'highlighter') &&
+        hitTestStroke(s, px, py, r)
+    );
+    const hitsShape =
+      tools.eraserEraseShapes &&
+      !tools.eraserHighlightOnly &&
+      page.shapes.some((sh) => sh.layerId === page.activeLayerId && hitTestShape(sh, px, py, r));
+    const hitsTape =
+      tools.eraserEraseTapes &&
+      !tools.eraserHighlightOnly &&
+      page.tapes.some((tp) => tp.layerId === page.activeLayerId && hitTestTape(tp, px, py, r));
+
+    if (!hitsStroke && !hitsShape && !hitsTape) return;
+
     let changed = false;
     mutateActivePage((p) => {
       const layerStrokes = p.strokes.filter((s) => s.layerId === p.activeLayerId);
       const canTouchStroke = (s: Stroke) =>
         s.layerId === p.activeLayerId && (!tools.eraserHighlightOnly || s.kind === 'highlighter');
 
-      if (tools.eraserMode === 'stroke') {
-        const beforeS = p.strokes.length;
-        p.strokes = p.strokes.filter((s) => !canTouchStroke(s) || !hitTestStroke(s, px, py, r));
-        if (p.strokes.length !== beforeS) changed = true;
-      } else if (tools.eraserMode === 'trim') {
-        const next: Stroke[] = [];
-        for (const s of p.strokes) {
-          if (!canTouchStroke(s)) {
-            next.push(s);
-            continue;
+      if (hitsStroke) {
+        if (tools.eraserMode === 'stroke') {
+          const beforeS = p.strokes.length;
+          p.strokes = p.strokes.filter((s) => !canTouchStroke(s) || !hitTestStroke(s, px, py, r));
+          if (p.strokes.length !== beforeS) changed = true;
+        } else if (tools.eraserMode === 'trim') {
+          const next: Stroke[] = [];
+          for (const s of p.strokes) {
+            if (!canTouchStroke(s)) {
+              next.push(s);
+              continue;
+            }
+            const trimmed = trimStrokeByEraser(s, layerStrokes, px, py, r);
+            if (trimmed.length !== 1 || trimmed[0] !== s) changed = true;
+            next.push(...trimmed);
           }
-          const trimmed = trimStrokeByEraser(s, layerStrokes, px, py, r);
-          if (trimmed.length !== 1 || trimmed[0] !== s) changed = true;
-          next.push(...trimmed);
-        }
-        p.strokes = next;
-      } else {
-        // Pixel / circular segment eraser
-        const next: Stroke[] = [];
-        for (const s of p.strokes) {
-          if (!canTouchStroke(s)) {
-            next.push(s);
-            continue;
+          p.strokes = next;
+        } else {
+          const next: Stroke[] = [];
+          for (const s of p.strokes) {
+            if (!canTouchStroke(s)) {
+              next.push(s);
+              continue;
+            }
+            const split = splitStrokeByEraser(s, px, py, r);
+            if (split.length !== 1 || split[0] !== s) changed = true;
+            next.push(...split);
           }
-          const split = splitStrokeByEraser(s, px, py, r);
-          if (split.length !== 1 || split[0] !== s) changed = true;
-          next.push(...split);
+          p.strokes = next;
         }
-        p.strokes = next;
       }
 
-      if (tools.eraserEraseShapes && !tools.eraserHighlightOnly) {
+      if (hitsShape) {
         const bSh = p.shapes.length;
         p.shapes = p.shapes.filter((sh) => sh.layerId !== p.activeLayerId || !hitTestShape(sh, px, py, r));
         if (p.shapes.length !== bSh) changed = true;
       }
 
-      if (tools.eraserEraseTapes && !tools.eraserHighlightOnly) {
+      if (hitsTape) {
         const bTp = p.tapes.length;
         p.tapes = p.tapes.filter((tp) => tp.layerId !== p.activeLayerId || !hitTestTape(tp, px, py, r));
         if (p.tapes.length !== bTp) changed = true;
@@ -1046,9 +1074,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   };
 
-  // Dragging lasso selection box
+  // Dragging lasso selection box (snapshots history once on drag start for clean Undo!)
   const onSelectionPointerDown = (e: React.PointerEvent, mode: 'move' | 'scale') => {
     e.stopPropagation();
+    pushActiveHistorySnapshot();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     selDragRef.current = { mode, lastX: e.clientX, lastY: e.clientY };
   };
@@ -1074,7 +1103,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const visibleLayerMap = new Map(page.layers.map((l) => [l.id, l]));
-  const overlayInteractive = tools.activeTool === 'lasso' || tools.activeTool === 'text' || tools.activeTool === 'tape' || tools.activeTool === 'pan';
+  const canClickLinks =
+    tools.activeTool === 'pan' || tools.activeTool === 'lasso' || tools.activeTool === 'audio-jump' || tools.activeTool === 'text';
+  const canEditObjects = tools.activeTool === 'lasso' || tools.activeTool === 'pan';
+  const canInteractText = tools.activeTool === 'text' || tools.activeTool === 'lasso' || tools.activeTool === 'pan';
+  const canInteractTape = tools.activeTool === 'tape' || tools.activeTool === 'lasso' || tools.activeTool === 'pan';
+  const swapRot = page.rotation === 90 || page.rotation === 270;
 
   const getTapeClasses = (style: TapeStyle) => {
     switch (style) {
@@ -1093,10 +1127,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       style={{
         width: `${page.width}px`,
         height: `${page.height}px`,
-        transform: `scale(${zoom}) rotate(${page.rotation}deg)`,
-        transformOrigin: 'top left',
+        position: 'absolute',
+        left: '50%',
+        top: '50%',
+        transform: `translate(-50%, -50%) scale(${zoom}) rotate(${page.rotation}deg)`,
+        transformOrigin: 'center center',
       }}
-      className="relative bg-white shadow-paper rounded-sm shrink-0 overflow-hidden editor-no-select"
+      data-swapped={swapRot ? '1' : '0'}
+      className="bg-white shadow-paper rounded-sm shrink-0 overflow-hidden editor-no-select"
     >
       {/* Layer 1: Template or PDF page */}
       <canvas ref={bgCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
@@ -1104,28 +1142,58 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Layer 2: Committed vector ink & shapes */}
       <canvas ref={inkCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
 
-      {/* Layer 3: DOM Overlay — Images, Stickers, Text Boxes, Study Tape, PDF Links */}
-      <div className={`absolute inset-0 ${overlayInteractive ? 'pointer-events-auto' : 'pointer-events-none'}`}>
+      {/* Layer 3: Live Drawing Surface (Apple Pencil draws; fingers scroll smoothly in Pencil-Only mode!) */}
+      <canvas
+        ref={liveCanvasRef}
+        style={{
+          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y pinch-zoom' : 'none',
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={() => {
+          if (tools.activeTool === 'eraser') updateEraserCursor(null);
+        }}
+        onPointerCancel={(e) => {
+          isPenDownRef.current = false;
+          handlePointerUp(e);
+        }}
+        className={`absolute inset-0 w-full h-full z-10 ink-surface ${
+          tools.activeTool === 'pan'
+            ? 'pointer-events-none'
+            : tools.activeTool === 'text'
+              ? 'cursor-text'
+              : tools.activeTool === 'eraser'
+                ? 'cursor-none'
+                : tools.activeTool === 'lasso'
+                  ? 'cursor-default'
+                  : 'cursor-crosshair'
+        }`}
+      />
+
+      {/* Layer 4: Pass-through DOM Overlay (ON TOP of liveCanvasRef so text editing, image drag/resize, tape & PDF links respond cleanly!) */}
+      <div className="absolute inset-0 z-20 pointer-events-none">
         {/* Clickable PDF Hyperlinks */}
-        {pdfLinks.map((lnk, idx) => (
-          <button
-            key={idx}
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (lnk.destPageNumber) onJumpToPdfPage(lnk.destPageNumber);
-              else if (lnk.url) window.open(lnk.url, '_blank', 'noopener,noreferrer');
-            }}
-            style={{
-              left: `${lnk.x * 100}%`,
-              top: `${lnk.y * 100}%`,
-              width: `${lnk.width * 100}%`,
-              height: `${lnk.height * 100}%`,
-            }}
-            className="absolute pointer-events-auto hover:bg-studio-accent/15 rounded transition cursor-pointer"
-            title={lnk.url || `Go to page ${lnk.destPageNumber}`}
-          />
-        ))}
+        {canClickLinks &&
+          pdfLinks.map((lnk, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (lnk.destPageNumber) onJumpToPdfPage(lnk.destPageNumber);
+                else if (lnk.url) window.open(lnk.url, '_blank', 'noopener,noreferrer');
+              }}
+              style={{
+                left: `${lnk.x * 100}%`,
+                top: `${lnk.y * 100}%`,
+                width: `${lnk.width * 100}%`,
+                height: `${lnk.height * 100}%`,
+              }}
+              className="absolute pointer-events-auto hover:bg-studio-accent/15 rounded transition cursor-pointer"
+              title={lnk.url || `Go to page ${lnk.destPageNumber}`}
+            />
+          ))}
 
         {/* Images & Stickers */}
         {page.images.map((im) => {
@@ -1133,52 +1201,55 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           if (!layer?.visible) return null;
           const isSelected = selectedObjectId === im.id;
           return (
-            <ResolvedImage
-              key={im.id}
-              img={im}
-              opacity={layer.opacity}
-              selected={isSelected}
-              onDragStart={(e) => {
-                if (layer.locked) return;
-                e.stopPropagation();
-                setSelectedObjectId(im.id);
-                const startX = e.clientX;
-                const startY = e.clientY;
-                const origX = im.x;
-                const origY = im.y;
-                const onMove = (ev: PointerEvent) => {
-                  updateImage(im.id, { x: origX + (ev.clientX - startX) / zoom, y: origY + (ev.clientY - startY) / zoom });
-                };
-                const onUp = () => {
-                  window.removeEventListener('pointermove', onMove);
-                  window.removeEventListener('pointerup', onUp);
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-              }}
-              onResizeStart={(e) => {
-                if (layer.locked) return;
-                e.stopPropagation();
-                const startX = e.clientX;
-                const origW = im.width;
-                const origH = im.height;
-                const ratio = origH / Math.max(1, origW);
-                const onMove = (ev: PointerEvent) => {
-                  const nw = Math.max(36, origW + (ev.clientX - startX) / zoom);
-                  updateImage(im.id, { width: nw, height: Math.round(nw * ratio) });
-                };
-                const onUp = () => {
-                  window.removeEventListener('pointermove', onMove);
-                  window.removeEventListener('pointerup', onUp);
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-              }}
-            />
+            <div key={im.id} className={canEditObjects && !layer.locked ? 'pointer-events-auto' : 'pointer-events-none'}>
+              <ResolvedImage
+                img={im}
+                opacity={layer.opacity}
+                selected={isSelected}
+                onDragStart={(e) => {
+                  if (layer.locked || !canEditObjects) return;
+                  e.stopPropagation();
+                  pushActiveHistorySnapshot();
+                  setSelectedObjectId(im.id);
+                  const startX = e.clientX;
+                  const startY = e.clientY;
+                  const origX = im.x;
+                  const origY = im.y;
+                  const onMove = (ev: PointerEvent) => {
+                    updateImage(im.id, { x: origX + (ev.clientX - startX) / zoom, y: origY + (ev.clientY - startY) / zoom });
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                  };
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                }}
+                onResizeStart={(e) => {
+                  if (layer.locked || !canEditObjects) return;
+                  e.stopPropagation();
+                  pushActiveHistorySnapshot();
+                  const startX = e.clientX;
+                  const origW = im.width;
+                  const origH = im.height;
+                  const ratio = origH / Math.max(1, origW);
+                  const onMove = (ev: PointerEvent) => {
+                    const nw = Math.max(36, origW + (ev.clientX - startX) / zoom);
+                    updateImage(im.id, { width: nw, height: Math.round(nw * ratio) });
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                  };
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                }}
+              />
+            </div>
           );
         })}
 
-        {/* Rich Text Boxes */}
+        {/* Rich Text Boxes (pointer-events-none while writing with Pencil/Highlighter/Eraser so Safari never selects text!) */}
         {page.texts.map((t) => {
           const layer = visibleLayerMap.get(t.layerId);
           if (!layer?.visible) return null;
@@ -1203,21 +1274,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 backgroundColor: t.backgroundColor ?? 'transparent',
                 borderColor: t.borderColor ?? (editing ? '#2F5AF0' : 'transparent'),
               }}
+              onClick={(e) => {
+                if (layer.locked || tools.activeTool !== 'text' || editing) return;
+                e.stopPropagation();
+                setEditingTextId(t.id);
+              }}
               onDoubleClick={(e) => {
                 if (layer.locked) return;
                 e.stopPropagation();
                 setEditingTextId(t.id);
               }}
               onPointerDown={(e) => {
-                if (editing || layer.locked) return;
-                if (tools.activeTool !== 'lasso' && tools.activeTool !== 'text') return;
+                if (editing || layer.locked || !canInteractText) return;
                 e.stopPropagation();
+                pushActiveHistorySnapshot();
                 setSelectedObjectId(t.id);
                 const startX = e.clientX;
                 const startY = e.clientY;
                 const ox = t.x;
                 const oy = t.y;
                 const onMove = (ev: PointerEvent) => {
+                  if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
                   updateText(t.id, { x: ox + (ev.clientX - startX) / zoom, y: oy + (ev.clientY - startY) / zoom });
                 };
                 const onUp = () => {
@@ -1228,7 +1305,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 window.addEventListener('pointerup', onUp);
               }}
               className={`absolute rounded-lg border px-2 py-1 ${fam} ${
-                editing ? 'ring-2 ring-studio-accent/30 pointer-events-auto z-20 bg-white/75' : ''
+                editing
+                  ? 'ring-2 ring-studio-accent/30 pointer-events-auto z-30 bg-white/85'
+                  : canInteractText && !layer.locked
+                    ? 'pointer-events-auto cursor-text hover:border-studio-accent/40'
+                    : 'pointer-events-none'
               }`}
             >
               {editing ? (
@@ -1266,7 +1347,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           );
         })}
 
-        {/* Interactive Study Tape Strips (always tappable to reveal/hide for active recall!) */}
+        {/* Interactive Study Tape Strips */}
         {page.tapes.map((tp) => {
           const layer = visibleLayerMap.get(tp.layerId);
           if (!layer?.visible) return null;
@@ -1286,9 +1367,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 transform: `rotate(${tp.angle}deg)`,
                 opacity: tp.revealed ? 0.14 : layer.opacity,
               }}
-              className={`absolute pointer-events-auto rounded-md shadow-sm flex items-center justify-center text-[10px] font-bold tracking-wide uppercase transition-all duration-200 hover:brightness-105 cursor-pointer ${getTapeClasses(
-                tp.style
-              )} ${tp.revealed ? 'ring-1 ring-dashed ring-studio-accent' : ''}`}
+              className={`absolute rounded-md shadow-sm flex items-center justify-center text-[10px] font-bold tracking-wide uppercase transition-all duration-200 hover:brightness-105 cursor-pointer ${
+                canInteractTape ? 'pointer-events-auto' : 'pointer-events-none'
+              } ${getTapeClasses(tp.style)} ${tp.revealed ? 'ring-1 ring-dashed ring-studio-accent' : ''}`}
               title={tp.revealed ? 'Tap to cover again' : 'Tap to reveal answer'}
             >
               {!tp.revealed && tp.label ? tp.label : ''}
@@ -1296,35 +1377,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           );
         })}
       </div>
-
-      {/* Layer 4: Live Drawing Surface (Apple Pencil draws; fingers scroll smoothly in Pencil-Only mode!) */}
-      <canvas
-        ref={liveCanvasRef}
-        style={{
-          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y pinch-zoom' : 'none',
-        }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={() => {
-          if (tools.activeTool === 'eraser') updateEraserCursor(null);
-        }}
-        onPointerCancel={(e) => {
-          isPenDownRef.current = false;
-          handlePointerUp(e);
-        }}
-        className={`absolute inset-0 w-full h-full ink-surface ${
-          tools.activeTool === 'pan'
-            ? 'pointer-events-none'
-            : tools.activeTool === 'text'
-              ? 'cursor-text'
-              : tools.activeTool === 'eraser'
-                ? 'cursor-none'
-                : tools.activeTool === 'lasso'
-                  ? 'cursor-default'
-                  : 'cursor-crosshair'
-        }`}
-      />
 
       {/* Live Circular Eraser Cursor Overlay (visible size ring tracking stylus/pointer) */}
       <div
