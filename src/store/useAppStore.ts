@@ -455,6 +455,7 @@ interface AppState {
   selectAllOnActiveLayer: () => void;
   moveSelectionToLayer: (layerId: string) => void;
   moveSelectionBy: (dx: number, dy: number) => void;
+  rotateSelectionBy: (deltaDeg: number) => void;
   scaleSelection: (scaleX: number, scaleY: number, anchorX?: number, anchorY?: number) => void;
   undo: () => void;
   redo: () => void;
@@ -1760,6 +1761,66 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (sel.bounds) {
       set({ selection: { ...sel, bounds: { ...sel.bounds, x: sel.bounds.x + dx, y: sel.bounds.y + dy } } });
     }
+  },
+
+  rotateSelectionBy: (deltaDeg) => {
+    const sel = get().selection;
+    if (!sel.bounds || Math.abs(deltaDeg) < 0.01) return;
+    const cx = sel.bounds.x + sel.bounds.width / 2;
+    const cy = sel.bounds.y + sel.bounds.height / 2;
+    const rad = (deltaDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rotPt = (x: number, y: number) => ({
+      x: cx + (x - cx) * cos - (y - cy) * sin,
+      y: cy + (x - cx) * sin + (y - cy) * cos,
+    });
+
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => {
+        if (!sel.strokeIds.includes(s.id)) return;
+        s.points.forEach((pt) => {
+          const r = rotPt(pt.x, pt.y);
+          pt.x = r.x;
+          pt.y = r.y;
+        });
+      });
+      p.shapes.forEach((sh) => {
+        if (!sel.shapeIds.includes(sh.id)) return;
+        if (sh.kind === 'line' || sh.kind === 'arrow' || sh.kind === 'double-arrow') {
+          const p1 = rotPt(sh.x1, sh.y1);
+          const p2 = rotPt(sh.x2, sh.y2);
+          sh.x1 = p1.x; sh.y1 = p1.y;
+          sh.x2 = p2.x; sh.y2 = p2.y;
+        } else {
+          const scx = (sh.x1 + sh.x2) / 2;
+          const scy = (sh.y1 + sh.y2) / 2;
+          const nextC = rotPt(scx, scy);
+          const dx = nextC.x - scx;
+          const dy = nextC.y - scy;
+          sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy;
+          sh.rotation = (((sh.rotation ?? 0) + deltaDeg) % 360 + 360) % 360;
+        }
+      });
+      p.images.forEach((im) => {
+        if (!sel.imageIds.includes(im.id)) return;
+        const icx = im.x + im.width / 2;
+        const icy = im.y + im.height / 2;
+        const nextC = rotPt(icx, icy);
+        im.x += nextC.x - icx;
+        im.y += nextC.y - icy;
+        im.rotation = (((im.rotation ?? 0) + deltaDeg) % 360 + 360) % 360;
+      });
+      p.tapes.forEach((tp) => {
+        if (!sel.tapeIds.includes(tp.id)) return;
+        const tcx = tp.x + tp.width / 2;
+        const tcy = tp.y + tp.height / 2;
+        const nextC = rotPt(tcx, tcy);
+        tp.x += nextC.x - tcx;
+        tp.y += nextC.y - tcy;
+        tp.angle = (((tp.angle ?? 0) + deltaDeg) % 360 + 360) % 360;
+      });
+    }, false);
   },
 
   scaleSelection: (scaleX, scaleY, anchorX, anchorY) => {

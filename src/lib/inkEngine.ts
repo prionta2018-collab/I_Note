@@ -202,14 +202,16 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
     ctx.strokeStyle = stroke.color;
     ctx.globalAlpha = stroke.opacity;
     const path = getCachedStrokePath(stroke, isActive, () => {
-      const outline = getStroke(
-        pts.map((p) => [p.x, p.y, stroke.useVelocity ? 0.5 : p.pressure]),
+        const outline = getStroke(
+        pts.map((p) => [p.x, p.y, stroke.useVelocity ? 0.5 : Math.max(0.28, p.pressure)]),
         {
           size: stroke.size,
           thinning: 0.14,
           smoothing: 0.45 + stroke.smoothing * 0.3,
           streamline: 0.35 + stroke.smoothing * 0.35,
           simulatePressure: stroke.useVelocity,
+          start: { taper: 0, cap: true },
+          end: { taper: 0, cap: true },
           last: !isActive,
         }
       );
@@ -245,20 +247,21 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
         smoothedP = smoothedP + (targetP - smoothedP) * 0.28;
         inputPts.push([p.x, p.y, smoothedP]);
       } else {
-        smoothedP = smoothedP + (Math.max(0.12, Math.min(0.95, targetP)) - smoothedP) * 0.4;
+        // Keep a soft pressure floor so start/end of strokes never pinch to a razor-sharp needle point
+        smoothedP = smoothedP + (Math.max(0.28, Math.min(0.95, targetP)) - smoothedP) * 0.4;
         inputPts.push([p.x, p.y, smoothedP]);
       }
     }
 
     const outline = getStroke(inputPts, {
-      size: isBrush ? stroke.size * 1.45 : stroke.size * 1.1,
-      thinning: isBrush ? 0.78 : 0.58,
-      smoothing: 0.5 + stroke.smoothing * 0.32,
-      streamline: 0.42 + stroke.smoothing * 0.35,
+      size: isBrush ? stroke.size * 1.35 : stroke.size * 1.05,
+      thinning: isBrush ? 0.5 : 0.32,
+      smoothing: 0.52 + stroke.smoothing * 0.3,
+      streamline: 0.44 + stroke.smoothing * 0.32,
       easing: (t) => Math.sin((t * Math.PI) / 2),
       simulatePressure: false,
-      start: { taper: isBrush ? stroke.size * 1.2 : stroke.size * 0.4, cap: true },
-      end: { taper: isBrush ? stroke.size * 2.2 : stroke.size * 0.85, cap: true },
+      start: { taper: isBrush ? stroke.size * 0.32 : 0, cap: true },
+      end: { taper: isBrush ? stroke.size * 0.48 : 0, cap: true },
       last: !isActive,
     });
     return buildOutlinePath(outline);
@@ -268,9 +271,9 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
   ctx.restore();
 }
 
-/** Render a clean geometric ShapeObject to Canvas 2D */
+/** Render a clean geometric ShapeObject to Canvas 2D (supports arbitrary rotation around center!) */
 export function renderShape(ctx: CanvasRenderingContext2D, shape: ShapeObject) {
-  const { kind, x1, y1, x2, y2, color, fillColor, strokeWidth, dashed, opacity } = shape;
+  const { kind, x1, y1, x2, y2, color, fillColor, strokeWidth, dashed, opacity, rotation = 0 } = shape;
   const left = Math.min(x1, x2);
   const top = Math.min(y1, y2);
   const w = Math.abs(x2 - x1);
@@ -279,6 +282,11 @@ export function renderShape(ctx: CanvasRenderingContext2D, shape: ShapeObject) {
   const cy = top + h / 2;
 
   ctx.save();
+  if (rotation) {
+    ctx.translate(cx, cy);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.translate(-cx, -cy);
+  }
   ctx.globalAlpha = opacity;
   ctx.strokeStyle = color;
   ctx.lineWidth = strokeWidth;
@@ -703,10 +711,24 @@ export function hitTestShape(shape: ShapeObject, px: number, py: number, radius:
   const xMax = Math.max(shape.x1, shape.x2);
   const yMin = Math.min(shape.y1, shape.y2);
   const yMax = Math.max(shape.y1, shape.y2);
-  if (px < xMin - pad || px > xMax + pad || py < yMin - pad || py > yMax + pad) return false;
+  const cx = (xMin + xMax) / 2;
+  const cy = (yMin + yMax) / 2;
+
+  // Inverse-rotate pointer around shape center when shape is rotated
+  let tx = px;
+  let ty = py;
+  if (shape.rotation) {
+    const rad = (-shape.rotation * Math.PI) / 180;
+    const dx = px - cx;
+    const dy = py - cy;
+    tx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+    ty = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+  }
+
+  if (tx < xMin - pad || tx > xMax + pad || ty < yMin - pad || ty > yMax + pad) return false;
 
   if (shape.kind === 'line' || shape.kind === 'arrow' || shape.kind === 'double-arrow') {
-    return distToSegment(px, py, shape.x1, shape.y1, shape.x2, shape.y2) <= pad;
+    return distToSegment(tx, ty, shape.x1, shape.y1, shape.x2, shape.y2) <= pad;
   }
 
   // Filled shapes can be erased from anywhere inside their interior;
@@ -715,21 +737,19 @@ export function hitTestShape(shape: ShapeObject, px: number, py: number, radius:
 
   const w = Math.max(1, xMax - xMin);
   const h = Math.max(1, yMax - yMin);
-  const cx = (xMin + xMax) / 2;
-  const cy = (yMin + yMax) / 2;
 
   if (shape.kind === 'ellipse') {
     const rx = Math.max(1, w / 2);
     const ry = Math.max(1, h / 2);
-    const nx = (px - cx) / rx;
-    const ny = (py - cy) / ry;
+    const nx = (tx - cx) / rx;
+    const ny = (ty - cy) / ry;
     const distNorm = Math.hypot(nx, ny);
     const outerRx = rx + pad;
     const outerRy = ry + pad;
     const innerRx = Math.max(0.1, rx - pad);
     const innerRy = Math.max(0.1, ry - pad);
-    const insideOuter = Math.hypot((px - cx) / outerRx, (py - cy) / outerRy) <= 1;
-    const insideInner = rx > pad && ry > pad && Math.hypot((px - cx) / innerRx, (py - cy) / innerRy) < 1;
+    const insideOuter = Math.hypot((tx - cx) / outerRx, (ty - cy) / outerRy) <= 1;
+    const insideInner = rx > pad && ry > pad && Math.hypot((tx - cx) / innerRx, (ty - cy) / innerRy) < 1;
     if (distNorm < 0.001 && rx > pad && ry > pad) return false;
     return insideOuter && !insideInner;
   }
@@ -738,7 +758,7 @@ export function hitTestShape(shape: ShapeObject, px: number, py: number, radius:
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
-      if (distToSegment(px, py, a[0], a[1], b[0], b[1]) <= pad) return true;
+      if (distToSegment(tx, ty, a[0], a[1], b[0], b[1]) <= pad) return true;
     }
     return false;
   };
@@ -777,6 +797,97 @@ export function hitTestShape(shape: ShapeObject, px: number, py: number, radius:
     [xMax, yMax],
     [xMin, yMax],
   ]);
+}
+
+/** Return world-space axis-aligned bounding box of a (possibly rotated) shape */
+export function getShapeBounds(shape: ShapeObject): { minX: number; minY: number; maxX: number; maxY: number } {
+  const xMin = Math.min(shape.x1, shape.x2);
+  const xMax = Math.max(shape.x1, shape.x2);
+  const yMin = Math.min(shape.y1, shape.y2);
+  const yMax = Math.max(shape.y1, shape.y2);
+  if (!shape.rotation) {
+    return { minX: xMin, minY: yMin, maxX: xMax, maxY: yMax };
+  }
+  const cx = (xMin + xMax) / 2;
+  const cy = (yMin + yMax) / 2;
+  const rad = (shape.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const corners: Array<[number, number]> = [
+    [xMin, yMin],
+    [xMax, yMin],
+    [xMax, yMax],
+    [xMin, yMax],
+  ];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of corners) {
+    const rx = cx + (x - cx) * cos - (y - cy) * sin;
+    const ry = cy + (x - cx) * sin + (y - cy) * cos;
+    minX = Math.min(minX, rx);
+    minY = Math.min(minY, ry);
+    maxX = Math.max(maxX, rx);
+    maxY = Math.max(maxY, ry);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/** Test whether a lasso polygon hits ANY part of a shape (center, corners, edge midpoints, or intersecting perimeter)! */
+export function lassoHitsShape(shape: ShapeObject, poly: Array<{ x: number; y: number }>): boolean {
+  if (poly.length < 3) return false;
+  const xMin = Math.min(shape.x1, shape.x2);
+  const xMax = Math.max(shape.x1, shape.x2);
+  const yMin = Math.min(shape.y1, shape.y2);
+  const yMax = Math.max(shape.y1, shape.y2);
+  const cx = (xMin + xMax) / 2;
+  const cy = (yMin + yMax) / 2;
+  const rad = ((shape.rotation || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rotPt = (x: number, y: number) => ({
+    x: cx + (x - cx) * cos - (y - cy) * sin,
+    y: cy + (x - cx) * sin + (y - cy) * cos,
+  });
+
+  if (shape.kind === 'line' || shape.kind === 'arrow' || shape.kind === 'double-arrow') {
+    const a = rotPt(shape.x1, shape.y1);
+    const b = rotPt(shape.x2, shape.y2);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (pointInPolygon(a.x, a.y, poly) || pointInPolygon(b.x, b.y, poly) || pointInPolygon(mid.x, mid.y, poly)) {
+      return true;
+    }
+    for (let i = 0; i < poly.length; i++) {
+      const p1 = poly[i];
+      const p2 = poly[(i + 1) % poly.length];
+      if (segmentsIntersect(p1.x, p1.y, p2.x, p2.y, a.x, a.y, b.x, b.y)) return true;
+    }
+    return false;
+  }
+
+  const samples = [
+    rotPt(cx, cy),
+    rotPt(xMin, yMin),
+    rotPt(xMax, yMin),
+    rotPt(xMax, yMax),
+    rotPt(xMin, yMax),
+    rotPt(cx, yMin),
+    rotPt(cx, yMax),
+    rotPt(xMin, cy),
+    rotPt(xMax, cy),
+  ];
+  if (samples.some((pt) => pointInPolygon(pt.x, pt.y, poly))) return true;
+
+  // Also detect lasso crossing any of the 4 outer edges (e.g. circling just one corner/side of a big box!)
+  const corners = [rotPt(xMin, yMin), rotPt(xMax, yMin), rotPt(xMax, yMax), rotPt(xMin, yMax)];
+  for (let e = 0; e < 4; e++) {
+    const a = corners[e];
+    const b = corners[(e + 1) % 4];
+    for (let i = 0; i < poly.length; i++) {
+      const p1 = poly[i];
+      const p2 = poly[(i + 1) % poly.length];
+      if (segmentsIntersect(p1.x, p1.y, p2.x, p2.y, a.x, a.y, b.x, b.y)) return true;
+    }
+  }
+  return false;
 }
 
 /** Ray-casting point-in-polygon for freehand Lasso selection */

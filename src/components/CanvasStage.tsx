@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { MoreHorizontal, RotateCw } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import {
   detectPressureVariance,
+  getShapeBounds,
   getStrokeBounds,
   hitTestShape,
   hitTestStroke,
   hitTestTape,
+  lassoHitsShape,
   pointInPolygon,
   recognizeShape,
   renderShape,
@@ -146,6 +149,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     moveSelectionToLayer,
     moveSelectionToPage,
     moveSelectionBy,
+    rotateSelectionBy,
     scaleSelection,
     addCustomSticker,
     requestAudioSeek,
@@ -166,7 +170,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [resizeMode, setResizeMode] = useState(false);
+  const [menuMinimized, setMenuMinimized] = useState(false);
   const [isDraggingSel, setIsDraggingSel] = useState(false);
+  const [liveRotateAngle, setLiveRotateAngle] = useState<number | null>(null);
   const [selAnchorRect, setSelAnchorRect] = useState<DOMRect | null>(null);
   const [pasteMenu, setPasteMenu] = useState<{ clientX: number; clientY: number; pageX: number; pageY: number } | null>(null);
 
@@ -196,6 +202,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     pendingDx: number;
     pendingDy: number;
     rafId: number | null;
+  } | null>(null);
+  const rotDragRef = useRef<{
+    pointerId: number;
+    lastDeg: number;
+    totalDeg: number;
+    cx: number;
+    cy: number;
   } | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
@@ -438,7 +451,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   useEffect(() => {
     if (!isActivePage || !selection.bounds) {
       setResizeMode(false);
+      setMenuMinimized(false);
       setIsDraggingSel(false);
+      setLiveRotateAngle(null);
       setSelAnchorRect(null);
     }
   }, [isActivePage, selection.bounds?.x, selection.bounds?.y, selection.bounds?.width, selection.bounds?.height]);
@@ -527,14 +542,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (tools.activeTool === 'text') {
         return;
       }
+      // In Pencil-Only mode (or Pan tool), 1-finger scrolls natively & EditorView handles unified 2-finger pinch-zoom!
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
         if (e.touches.length === 2) {
-          e.preventDefault();
-          const d = Math.hypot(
-            e.touches[1].clientX - e.touches[0].clientX,
-            e.touches[1].clientY - e.touches[0].clientY
-          );
-          pinchStartRef.current = { dist: d, zoom: zoomRef.current };
           touchMovedRef.current = true;
         }
         return;
@@ -553,14 +563,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
-        if (e.touches.length === 2 && pinchStartRef.current && pinchStartRef.current.dist > 10) {
-          e.preventDefault();
+        if (e.touches.length === 2) {
           touchMovedRef.current = true;
-          const d = Math.hypot(
-            e.touches[1].clientX - e.touches[0].clientX,
-            e.touches[1].clientY - e.touches[0].clientY
-          );
-          setEditorZoom(pinchStartRef.current.zoom * (d / pinchStartRef.current.dist));
         }
         return;
       }
@@ -781,9 +785,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
     for (const sh of page.shapes) {
       if (!visibleIds.has(sh.layerId)) continue;
-      const cx = (sh.x1 + sh.x2) / 2;
-      const cy = (sh.y1 + sh.y2) / 2;
-      if (pointInPolygon(cx, cy, poly)) {
+      if (lassoHitsShape(sh, poly)) {
         shapeIds.push(sh.id);
         if (sh.groupId) hitGroups.add(sh.groupId);
       }
@@ -838,7 +840,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
     for (const id of shapeIds) {
       const sh = page.shapes.find((x) => x.id === id);
-      if (sh) expand(Math.min(sh.x1, sh.x2), Math.min(sh.y1, sh.y2), Math.max(sh.x1, sh.x2), Math.max(sh.y1, sh.y2));
+      if (sh) {
+        const b = getShapeBounds(sh);
+        expand(b.minX, b.minY, b.maxX, b.maxY);
+      }
     }
     for (const id of textIds) {
       const t = page.texts.find((x) => x.id === id);
@@ -2019,6 +2024,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {isActivePage && selection.bounds && (
         <div
           ref={selectionBoxRef}
+          data-selection-box="1"
           style={{
             left: `${selection.bounds.x}px`,
             top: `${selection.bounds.y}px`,
@@ -2038,6 +2044,85 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 : 'border-studio-accent bg-studio-accent/5'
           }`}
         >
+          {/* Free-Angle Rotation Handle (rotate any selected shape/ink to 0°–360°!) */}
+          <div
+            style={{ touchAction: 'none' }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              if (!selection.bounds) return;
+              const rect = selectionBoxRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              const cx = rect.left + rect.width / 2;
+              const cy = rect.top + rect.height / 2;
+              const startDeg = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+              pushActiveHistorySnapshot();
+              try {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              setIsDraggingSel(true);
+              setLiveRotateAngle(0);
+              rotDragRef.current = { pointerId: e.pointerId, lastDeg: startDeg, totalDeg: 0, cx, cy };
+            }}
+            onPointerMove={(e) => {
+              const r = rotDragRef.current;
+              if (!r || r.pointerId !== e.pointerId) return;
+              e.stopPropagation();
+              e.preventDefault();
+              const deg = (Math.atan2(e.clientY - r.cy, e.clientX - r.cx) * 180) / Math.PI;
+              let delta = deg - r.lastDeg;
+              if (delta > 180) delta -= 360;
+              if (delta < -180) delta += 360;
+              r.lastDeg = deg;
+              r.totalDeg += delta;
+              rotateSelectionBy(delta);
+              setLiveRotateAngle(Math.round(((r.totalDeg % 360) + 360) % 360));
+            }}
+            onPointerUp={(e) => {
+              const r = rotDragRef.current;
+              if (!r || r.pointerId !== e.pointerId) return;
+              e.stopPropagation();
+              rotDragRef.current = null;
+              setIsDraggingSel(false);
+              setLiveRotateAngle(null);
+              requestAnimationFrame(updateSelAnchorRect);
+            }}
+            onPointerCancel={() => {
+              rotDragRef.current = null;
+              setIsDraggingSel(false);
+              setLiveRotateAngle(null);
+            }}
+            title="Drag to rotate selection to any angle"
+            className="absolute -top-9 left-1/2 -translate-x-1/2 w-7 h-7 rounded-full bg-white border-2 border-studio-accent text-studio-accent shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+            {liveRotateAngle !== null && (
+              <span className="absolute -top-6 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-ink text-white text-[10px] font-mono tabular-nums whitespace-nowrap">
+                {liveRotateAngle}°
+              </span>
+            )}
+          </div>
+          <div className="pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 w-0.5 h-2.5 bg-studio-accent/70" />
+
+          {/* Re-open Menu Pill when minimized via tapping outside */}
+          {menuMinimized && !isDraggingSel && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                updateSelAnchorRect();
+                setMenuMinimized(false);
+              }}
+              className="absolute -top-3 -right-3 w-7 h-7 rounded-full bg-[#2E2E2C]/95 text-white border border-white/20 shadow-popover flex items-center justify-center hover:scale-105 transition"
+              title="Show selection actions"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          )}
+
           {/* Resize Corner Handles (all 4 shown in Resize mode; bottom-right always handy) */}
           {resizeMode && (
             <>
@@ -2082,7 +2167,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {isActivePage && selection.bounds && (
         <SelectionContextMenu
           anchorRect={selAnchorRect}
-          hidden={isDraggingSel}
+          hidden={isDraggingSel || menuMinimized}
           layers={page.layers}
           activeLayerId={page.activeLayerId}
           pages={notebook.pages.map((p, i) => ({
@@ -2098,6 +2183,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           onDelete={deleteSelection}
           onToggleResize={() => setResizeMode((v) => !v)}
           onApplyStyle={(patch) => updateSelectionStyle(patch)}
+          onRotate={(deg) => {
+            pushActiveHistorySnapshot();
+            rotateSelectionBy(deg);
+          }}
           onTakeScreenshot={() => void handleTakeScreenshot()}
           onSaveSticker={() => void handleSaveSticker()}
           onMoveToLayer={(layerId) => moveSelectionToLayer(layerId)}
@@ -2108,6 +2197,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           onToggleGroup={groupSelection}
           onBringToFront={bringSelectionToFront}
           onSendToBack={sendSelectionToBack}
+          onMinimize={() => setMenuMinimized(true)}
         />
       )}
 

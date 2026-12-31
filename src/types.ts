@@ -123,6 +123,8 @@ export interface ShapeObject {
   strokeWidth: number;
   dashed: boolean;
   opacity: number;
+  /** Optional rotation angle in degrees around the shape's center */
+  rotation?: number;
   groupId?: string;
   createdAt: number;
 }

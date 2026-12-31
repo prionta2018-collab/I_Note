@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
@@ -39,6 +39,7 @@ interface SelectionContextMenuProps {
   onDelete: () => void;
   onToggleResize: () => void;
   onApplyStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }) => void;
+  onRotate: (deltaDeg: number) => void;
   onTakeScreenshot: () => void;
   onSaveSticker: () => void;
   onMoveToLayer: (layerId: string) => void;
@@ -46,6 +47,7 @@ interface SelectionContextMenuProps {
   onToggleGroup: () => void;
   onBringToFront: () => void;
   onSendToBack: () => void;
+  onMinimize: () => void;
 }
 
 export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
@@ -63,6 +65,7 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   onDelete,
   onToggleResize,
   onApplyStyle,
+  onRotate,
   onTakeScreenshot,
   onSaveSticker,
   onMoveToLayer,
@@ -70,7 +73,9 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   onToggleGroup,
   onBringToFront,
   onSendToBack,
+  onMinimize,
 }) => {
+  const menuRef = useRef<HTMLDivElement>(null);
   const [submenu, setSubmenu] = useState<'none' | 'layers' | 'pages' | 'style'>('none');
   const [styleSize, setStyleSize] = useState(3.5);
   const [styleOpacity, setStyleOpacity] = useState(1);
@@ -79,6 +84,24 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   useEffect(() => {
     setSubmenu('none');
   }, [anchorRect?.left, anchorRect?.top, hidden]);
+
+  // Tapping anywhere outside the menu minimizes open submenu first, then minimizes the menu cleanly!
+  useEffect(() => {
+    if (!anchorRect || hidden) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target)) return;
+      if ((target as HTMLElement).closest?.('[data-selection-box="1"]')) return;
+      if (submenu !== 'none') {
+        setSubmenu('none');
+      } else {
+        onMinimize();
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    return () => document.removeEventListener('pointerdown', handleOutside, true);
+  }, [anchorRect, hidden, submenu, onMinimize]);
 
   if (!anchorRect || hidden) return null;
 
@@ -103,6 +126,7 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
 
   return createPortal(
     <div
+      ref={menuRef}
       style={{
         left: `${Math.round(left)}px`,
         top: `${Math.round(top)}px`,
@@ -222,6 +246,21 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
                 }}
                 className="w-full accent-blue-500"
               />
+            </div>
+            <div className="space-y-1.5 pt-2 border-t border-white/12">
+              <div className="text-[11px] text-white/70">Rotate</div>
+              <div className="grid grid-cols-4 gap-1">
+                {[-45, -15, 15, 45].map((deg) => (
+                  <button
+                    key={deg}
+                    type="button"
+                    onClick={() => onRotate(deg)}
+                    className="py-1 rounded-lg bg-white/10 hover:bg-white/18 text-[10.5px] font-semibold tabular-nums transition"
+                  >
+                    {deg > 0 ? `+${deg}°` : `${deg}°`}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}

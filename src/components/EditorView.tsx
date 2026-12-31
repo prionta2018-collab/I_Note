@@ -94,8 +94,55 @@ export const EditorView: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const programmaticScrollRef = useRef(false);
+  const editorZoomRef = useRef(editorZoom);
+  editorZoomRef.current = editorZoom;
   const [goToOpen, setGoToOpen] = useState(false);
   const [goToValue, setGoToValue] = useState('');
+
+  // Unified 2-finger pinch-to-zoom attached to the ENTIRE scroll viewport so left, center, AND right sides zoom equally!
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    let pinchStart: { dist: number; zoom: number } | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const d = Math.hypot(
+          e.touches[1].clientX - e.touches[0].clientX,
+          e.touches[1].clientY - e.touches[0].clientY
+        );
+        pinchStart = { dist: d, zoom: editorZoomRef.current };
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStart && pinchStart.dist > 10) {
+        e.preventDefault();
+        const d = Math.hypot(
+          e.touches[1].clientX - e.touches[0].clientX,
+          e.touches[1].clientY - e.touches[0].clientY
+        );
+        setEditorZoom(pinchStart.zoom * (d / pinchStart.dist));
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinchStart = null;
+    };
+    const preventGesture = (e: Event) => e.preventDefault();
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('gesturestart', preventGesture, { passive: false });
+    el.addEventListener('gesturechange', preventGesture, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('gesturestart', preventGesture);
+      el.removeEventListener('gesturechange', preventGesture);
+    };
+  }, [setEditorZoom]);
 
   const notebook = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const pageIndex = notebook ? Math.max(0, notebook.pages.findIndex((p) => p.id === activePageId)) : 0;
@@ -412,10 +459,9 @@ export const EditorView: React.FC = () => {
             className="flex-1 overflow-auto thin-scroll ios-scroll relative p-3 sm:p-6"
           >
             <div
-              className="mx-auto flex flex-col items-center gap-6"
+              className="flex flex-col items-center gap-6 w-fit min-w-full"
               style={{
                 paddingBottom: settings.showZoomWindow ? '210px' : '96px',
-                minWidth: `${page.width * editorZoom}px`,
               }}
             >
               {notebook.pages.map((p, idx) => {

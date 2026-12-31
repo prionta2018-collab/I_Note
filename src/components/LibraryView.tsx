@@ -30,6 +30,7 @@ import { collectTagTree, formatRelativeTime } from '../lib/id';
 import type { Notebook } from '../types';
 import { StudySetsView } from './StudySetsView';
 import { TemplatesGallery } from './TemplatesGallery';
+import { InstallAppButton } from './InstallAppButton';
 
 const FOLDER_COLORS = ['#2F5AF0', '#10B981', '#F59E0B', '#E11D48', '#7C3AED', '#0EA5E9', '#64748B'];
 
@@ -547,6 +548,7 @@ export const LibraryView: React.FC = () => {
               </div>
             )}
             {renderSyncPill()}
+            <InstallAppButton />
             <button
               onClick={() => pdfInputRef.current?.click()}
               className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white dark:bg-studio-surface border border-black/10 dark:border-white/10 hover:bg-black/5 dark:hover:bg-white/10 transition"
