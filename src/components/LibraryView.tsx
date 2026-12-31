@@ -23,7 +23,6 @@ import {
   Settings,
   Star,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { COVER_STYLES } from '../lib/templates';
@@ -52,7 +51,6 @@ export const LibraryView: React.FC = () => {
     createFolder,
     deleteFolder,
     importPdfNotebook,
-    importBackupJson,
     updateNotebookMeta,
     duplicateNotebook,
     trashNotebook,

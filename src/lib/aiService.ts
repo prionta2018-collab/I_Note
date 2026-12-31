@@ -38,8 +38,10 @@ export async function callGemini(params: {
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
       generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 1600,
+        maxOutputTokens: 8192,
+        thinkingConfig: {
+          thinkingLevel: 'low',
+        },
       },
     }),
   });
@@ -51,7 +53,8 @@ export async function callGemini(params: {
 
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts
-    ?.map((p: { text?: string }) => p.text ?? '')
+    ?.filter((p: { thought?: boolean }) => !p.thought)
+    .map((p: { text?: string }) => p.text ?? '')
     .join('')
     .trim();
 

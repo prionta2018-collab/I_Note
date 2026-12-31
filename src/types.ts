@@ -229,6 +229,7 @@ export interface Folder {
   color: string;
   parentId: string | null;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface Notebook {
@@ -252,6 +253,8 @@ export interface Notebook {
   ocrText?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
+  /** Timestamp of the local notebook revision last successfully uploaded/pulled from Drive */
+  syncedUpdatedAt?: number;
   driveFileId?: string;
   driveModifiedTime?: string;
 }

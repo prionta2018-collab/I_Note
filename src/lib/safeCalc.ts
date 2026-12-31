@@ -28,10 +28,10 @@ export function evaluateExpression(raw: string): number | null {
   }
 
   function parseTerm(): number {
-    let val = parsePower();
+    let val = parseUnary();
     while (peek() === '*' || peek() === '/' || peek() === '%') {
       const op = consume();
-      const right = parsePower();
+      const right = parseUnary();
       if (op === '*') val *= right;
       else if (op === '/') {
         if (right === 0) throw new Error('Division by zero');
@@ -43,16 +43,7 @@ export function evaluateExpression(raw: string): number | null {
     return val;
   }
 
-  function parsePower(): number {
-    const base = parseUnary();
-    if (peek() === '^') {
-      consume();
-      const exp = parsePower();
-      return Math.pow(base, exp);
-    }
-    return base;
-  }
-
+  // Standard mathematical precedence: unary minus binds looser than exponentiation (-2^2 = -(2^2) = -4)
   function parseUnary(): number {
     if (peek() === '+') {
       consume();
@@ -62,7 +53,17 @@ export function evaluateExpression(raw: string): number | null {
       consume();
       return -parseUnary();
     }
-    return parsePrimary();
+    return parsePower();
+  }
+
+  function parsePower(): number {
+    const base = parsePrimary();
+    if (peek() === '^') {
+      consume();
+      const exp = parseUnary();
+      return Math.pow(base, exp);
+    }
+    return base;
   }
 
   function parsePrimary(): number {

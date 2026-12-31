@@ -550,7 +550,9 @@ export const EditorView: React.FC = () => {
         </div>
 
         {/* Collapsible Right Inspector Drawer */}
-        {!presentationMode && <InspectorDrawer notebook={notebook} page={page} />}
+        {!presentationMode && (
+          <InspectorDrawer notebook={notebook} page={page} onJumpToPage={scrollToPage} />
+        )}
       </div>
     </div>
   );

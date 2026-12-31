@@ -51,6 +51,7 @@ export const App: React.FC = () => {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'z') {
+        if (view !== 'editor') return;
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();

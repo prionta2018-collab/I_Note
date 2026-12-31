@@ -20,8 +20,8 @@ A local-first, offline-capable Progressive Web App (PWA) crafted specifically fo
 | **Laser Pointer** | Fading ink trail and presenter dot modes for fullscreen presentation |
 | **PDFs & Export** | PDF import (`pdfjs-dist`), embedded outlines, clickable hyperlinks & flattened PDF/PNG/JSON export (`pdf-lib`) |
 | **Audio Sync** | Lecture/meeting recording (`MediaRecorder`) linked to ink stroke timestamps with `0.75×–2×` playback |
-| **Templates & Canvases** | 15 vector paper templates, 5 paper color themes, 8 covers & Infinite Whiteboards |
-| **Organization** | Nested folders, nested `#tags`, Favorites, Open Tabs, Bookmarks & global search |
+| **Templates & Canvases** | 15 vector paper templates, 5 paper color themes, 8 covers & large whiteboard canvases (`2400×1800`) |
+| **Organization** | Folders, nested `#tags`, Favorites, Open Tabs, Bookmarks & global search |
 | **Stickers & Elements** | 15 built-in vector stickers/sticky notes/washi strips + custom PNG/SVG uploads |
 | **Study Sets** | Flashcard decks with 3D flip review and SM-2 spaced repetition scheduling |
 | **Research Tools** | Safe scientific calculator and Wikipedia lookup with one-click clip to page |
@@ -79,11 +79,9 @@ VITE_FIREBASE_PROJECT_ID=your-project
 VITE_FIREBASE_STORAGE_BUCKET=your-project.firebasestorage.app
 VITE_FIREBASE_MESSAGING_SENDER_ID=...
 VITE_FIREBASE_APP_ID=...
-# Optional: standalone GIS OAuth Client ID if connecting Drive without Firebase Auth
-VITE_GOOGLE_CLIENT_ID=
 ```
 
-*(You can also paste the Firebase config JSON directly inside **Settings → Google Drive & Firebase** in the browser for quick testing.)*
+*(Firebase configuration is set via `.env` at build time for hosting and Google Drive authentication — end users only see **Connect Google Drive** in Settings.)*
 
 ### 3. Deploy to Firebase Hosting
 ```bash

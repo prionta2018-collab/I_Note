@@ -3,15 +3,22 @@ import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
 export const ConflictModal: React.FC = () => {
-  const { syncConflict, resolveConflict } = useAppStore();
+  const { syncConflict, syncConflicts, resolveConflict } = useAppStore();
   if (!syncConflict) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
       <div className="w-full max-w-md bg-paper-50 dark:bg-studio-surface rounded-3xl p-6 shadow-popover border border-black/10 dark:border-white/10 space-y-4">
-        <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
-          <AlertTriangle className="w-5 h-5" />
-          <h3 className="text-base font-bold">Google Drive Sync Conflict</h3>
+        <div className="flex items-center justify-between gap-2 text-amber-600 dark:text-amber-400">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5" />
+            <h3 className="text-base font-bold">Google Drive Sync Conflict</h3>
+          </div>
+          {syncConflicts.length > 1 && (
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15">
+              1 of {syncConflicts.length}
+            </span>
+          )}
         </div>
         <p className="text-xs text-ink-muted dark:text-slate-300 leading-relaxed">
           <strong>"{syncConflict.notebookTitle}"</strong> was modified both on this iPad and in your Google Drive.

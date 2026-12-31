@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, FileJson, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { exportNotebookToPdf, renderFullPageToCanvas } from '../lib/pdfService';
@@ -12,6 +12,13 @@ export const ExportModal: React.FC = () => {
   const [pageScope, setPageScope] = useState<'all' | 'current'>('all');
   const [selectedLayers, setSelectedLayers] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Reset stale layer selection whenever modal opens or target notebook/page changes
+  useEffect(() => {
+    if (activeModal === 'export') {
+      setSelectedLayers(null);
+    }
+  }, [activeModal, activeNotebookId, activePageId]);
 
   if (activeModal !== 'export' || !notebook || !activePage) return null;
 

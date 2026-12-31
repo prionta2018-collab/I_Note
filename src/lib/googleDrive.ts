@@ -13,11 +13,18 @@ export interface DriveFolderMap {
   assets: string;
 }
 
+export interface SyncTombstone {
+  id: string;
+  deletedAt: number;
+}
+
 export interface DriveManifest {
   version: 1;
   updatedAt: number;
   folders: Folder[];
   studySets: StudySet[];
+  deletedFolders?: SyncTombstone[];
+  deletedStudySets?: SyncTombstone[];
   notebookIndex: Array<{
     id: string;
     title: string;
@@ -179,12 +186,57 @@ export async function ensureDriveFolders(token: string): Promise<DriveFolderMap>
   return map;
 }
 
+const RESUMABLE_THRESHOLD_BYTES = 5 * 1024 * 1024;
+
+async function uploadResumable(
+  token: string,
+  metadata: Record<string, unknown>,
+  content: Blob,
+  existingFileId?: string
+): Promise<{ id: string; modifiedTime?: string }> {
+  const mime = content.type || 'application/octet-stream';
+  const initUrl = existingFileId
+    ? `${DRIVE_UPLOAD_API}/files/${existingFileId}?uploadType=resumable&fields=id,modifiedTime`
+    : `${DRIVE_UPLOAD_API}/files?uploadType=resumable&fields=id,modifiedTime`;
+
+  const initRes = await driveFetch(initUrl, token, {
+    method: existingFileId ? 'PATCH' : 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mime,
+      'X-Upload-Content-Length': String(content.size),
+    },
+    body: JSON.stringify(metadata),
+  });
+  const sessionUrl = initRes.headers.get('Location');
+  if (!sessionUrl) {
+    throw new Error('Drive resumable upload session did not return a Location header.');
+  }
+  const putRes = await fetch(sessionUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': mime,
+      'Content-Length': String(content.size),
+    },
+    body: content,
+  });
+  if (putRes.status === 401) throw new Error('DRIVE_AUTH_EXPIRED');
+  if (!putRes.ok) {
+    const text = await putRes.text().catch(() => '');
+    throw new Error(`Drive resumable PUT ${putRes.status}: ${text.slice(0, 200)}`);
+  }
+  return putRes.json();
+}
+
 async function uploadMultipart(
   token: string,
   metadata: Record<string, unknown>,
   content: Blob,
   existingFileId?: string
 ): Promise<{ id: string; modifiedTime?: string }> {
+  if (content.size > RESUMABLE_THRESHOLD_BYTES) {
+    return uploadResumable(token, metadata, content, existingFileId);
+  }
   const boundary = `inote_boundary_${Date.now()}`;
   const mime = content.type || 'application/octet-stream';
   const body = new Blob([
@@ -204,6 +256,19 @@ async function uploadMultipart(
     body,
   });
   return res.json();
+}
+
+export async function getDriveFileMeta(
+  token: string,
+  fileId: string
+): Promise<{ id: string; modifiedTime?: string; trashed?: boolean } | null> {
+  try {
+    const res = await driveFetch(`${DRIVE_API}/files/${fileId}?fields=id,modifiedTime,trashed`, token);
+    return (await res.json()) as { id: string; modifiedTime?: string; trashed?: boolean };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') throw err;
+    return null;
+  }
 }
 
 export async function findFileByName(token: string, name: string, parentId: string): Promise<{ id: string; modifiedTime?: string } | null> {
@@ -396,12 +461,24 @@ export async function listDriveNotebooks(
   folders: DriveFolderMap
 ): Promise<Array<{ id: string; name: string; modifiedTime: string }>> {
   const q = `'${folders.notebooks}' in parents and trashed = false`;
-  const res = await driveFetch(
-    `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&pageSize=200`,
-    token
-  );
-  const data = await res.json();
-  return data.files ?? [];
+  const all: Array<{ id: string; name: string; modifiedTime: string }> = [];
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({
+      q,
+      fields: 'nextPageToken,files(id,name,modifiedTime)',
+      pageSize: '100',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const res = await driveFetch(`${DRIVE_API}/files?${params.toString()}`, token);
+    const data = (await res.json()) as {
+      files?: Array<{ id: string; name: string; modifiedTime: string }>;
+      nextPageToken?: string;
+    };
+    if (data.files?.length) all.push(...data.files);
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return all;
 }
 
 export async function trashDriveFile(token: string, fileId: string) {

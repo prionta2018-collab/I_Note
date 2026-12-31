@@ -48,7 +48,11 @@ import {
 } from '../lib/audioRecorder';
 import type { InspectorTab, Notebook, NotebookPage, PaperTemplate, PaperTheme, PdfOutlineItem } from '../types';
 
-export const InspectorDrawer: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebook, page }) => {
+export const InspectorDrawer: React.FC<{
+  notebook: Notebook;
+  page: NotebookPage;
+  onJumpToPage?: (pageId: string) => void;
+}> = ({ notebook, page, onJumpToPage }) => {
   const {
     inspectorOpen,
     inspectorTab,
@@ -103,8 +107,8 @@ export const InspectorDrawer: React.FC<{ notebook: Notebook; page: NotebookPage 
 
       {/* Tab Body */}
       <div className="flex-1 overflow-y-auto thin-scroll p-3.5">
-        {inspectorTab === 'pages' && <PagesTab notebook={notebook} page={page} />}
-        {inspectorTab === 'outline' && <OutlineTab notebook={notebook} page={page} />}
+        {inspectorTab === 'pages' && <PagesTab notebook={notebook} page={page} onJumpToPage={onJumpToPage} />}
+        {inspectorTab === 'outline' && <OutlineTab notebook={notebook} page={page} onJumpToPage={onJumpToPage} />}
         {inspectorTab === 'layers' && <LayersTab page={page} />}
         {inspectorTab === 'audio' && <AudioTab notebook={notebook} page={page} />}
         {inspectorTab === 'research' && <ResearchTab page={page} />}
@@ -115,7 +119,11 @@ export const InspectorDrawer: React.FC<{ notebook: Notebook; page: NotebookPage 
 };
 
 /* ---------------- PAGES TAB ---------------- */
-const PagesTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebook, page }) => {
+const PagesTab: React.FC<{
+  notebook: Notebook;
+  page: NotebookPage;
+  onJumpToPage?: (pageId: string) => void;
+}> = ({ notebook, page, onJumpToPage }) => {
   const {
     setActivePage,
     addPage,
@@ -176,7 +184,7 @@ const PagesTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebo
           return (
             <div
               key={p.id}
-              onClick={() => setActivePage(p.id)}
+              onClick={() => (onJumpToPage ? onJumpToPage(p.id) : setActivePage(p.id))}
               className={`p-2.5 rounded-xl border cursor-pointer transition flex items-center gap-3 ${
                 active
                   ? 'border-studio-accent bg-studio-accent-soft dark:bg-studio-accent/20'
@@ -229,7 +237,11 @@ const PagesTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebo
 };
 
 /* ---------------- OUTLINE / BOOKMARKS / TAGS TAB ---------------- */
-const OutlineTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebook, page }) => {
+const OutlineTab: React.FC<{
+  notebook: Notebook;
+  page: NotebookPage;
+  onJumpToPage?: (pageId: string) => void;
+}> = ({ notebook, page, onJumpToPage }) => {
   const { addBookmark, removeBookmark, setActivePage, updateNotebookMeta } = useAppStore();
   const [bmTitle, setBmTitle] = useState('');
   const [tagDraft, setTagDraft] = useState('');
@@ -254,7 +266,10 @@ const OutlineTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ note
   const jumpPdfPage = (pageNum: number | null) => {
     if (!pageNum) return;
     const found = notebook.pages.find((p) => p.pdfPageNumber === pageNum);
-    if (found) setActivePage(found.id);
+    if (found) {
+      if (onJumpToPage) onJumpToPage(found.id);
+      else setActivePage(found.id);
+    }
   };
 
   const renderOutlineItems = (items: PdfOutlineItem[], depth = 0) => (
@@ -354,7 +369,7 @@ const OutlineTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ note
               return (
                 <div
                   key={bm.id}
-                  onClick={() => setActivePage(bm.pageId)}
+                  onClick={() => (onJumpToPage ? onJumpToPage(bm.pageId) : setActivePage(bm.pageId))}
                   className="px-2.5 py-2 rounded-xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 flex items-center justify-between cursor-pointer hover:ring-1 hover:ring-studio-accent"
                 >
                   <div className="min-w-0">

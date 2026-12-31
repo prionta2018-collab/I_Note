@@ -1,7 +1,17 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, CornerDownLeft, Minus, Plus, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { detectPressureVariance, renderShape, renderStroke, smoothPoint } from '../lib/inkEngine';
+import {
+  detectPressureVariance,
+  hitTestShape,
+  hitTestStroke,
+  hitTestTape,
+  renderShape,
+  renderStroke,
+  smoothPoint,
+  splitStrokeByEraser,
+  trimStrokeByEraser,
+} from '../lib/inkEngine';
 import { renderTemplateToCanvas } from '../lib/templates';
 import { getOrLoadPdfFromStorage, renderPdfPageToCanvas } from '../lib/pdfService';
 import { makeId } from '../lib/id';
@@ -20,12 +30,16 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => 
     setZoomBox,
     updateSettings,
     addStroke,
+    mutateActivePage,
+    toast,
   } = useAppStore();
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgCacheRef = useRef<HTMLCanvasElement | null>(null);
   const bgCacheKeyRef = useRef('');
   const liveStrokeRef = useRef<Stroke | null>(null);
+  const eraserDirtyRef = useRef(false);
+  const isErasingRef = useRef(false);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const boxHeight = 160;
@@ -113,7 +127,8 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => 
 
     let cancelled = false;
     const off = document.createElement('canvas');
-    const bgDpr = 2;
+    const MAX_CANVAS_PIXELS = 15_000_000;
+    const bgDpr = Math.min(2, Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, page.width * page.height)));
     off.width = Math.round(page.width * bgDpr);
     off.height = Math.round(page.height * bgDpr);
 
@@ -163,11 +178,67 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => 
     };
   };
 
+  const runEraserAt = (px: number, py: number) => {
+    const activeLayer = page.layers.find((l) => l.id === page.activeLayerId);
+    if (!activeLayer || activeLayer.locked || !activeLayer.visible) return;
+    const r = tools.eraserSize / 2;
+    const hitsStroke = page.strokes.some(
+      (s) =>
+        s.layerId === page.activeLayerId &&
+        (!tools.eraserHighlightOnly || s.kind === 'highlighter') &&
+        hitTestStroke(s, px, py, r)
+    );
+    const hitsShape =
+      tools.eraserEraseShapes &&
+      !tools.eraserHighlightOnly &&
+      page.shapes.some((sh) => sh.layerId === page.activeLayerId && hitTestShape(sh, px, py, r));
+    const hitsTape =
+      tools.eraserEraseTapes &&
+      !tools.eraserHighlightOnly &&
+      page.tapes.some((tp) => tp.layerId === page.activeLayerId && hitTestTape(tp, px, py, r));
+    if (!hitsStroke && !hitsShape && !hitsTape) return;
+
+    mutateActivePage((p) => {
+      const layerStrokes = p.strokes.filter((s) => s.layerId === p.activeLayerId);
+      const canTouch = (s: Stroke) =>
+        s.layerId === p.activeLayerId && (!tools.eraserHighlightOnly || s.kind === 'highlighter');
+      if (hitsStroke) {
+        if (tools.eraserMode === 'stroke') {
+          p.strokes = p.strokes.filter((s) => !canTouch(s) || !hitTestStroke(s, px, py, r));
+        } else if (tools.eraserMode === 'trim') {
+          p.strokes = p.strokes.flatMap((s) => (canTouch(s) ? trimStrokeByEraser(s, layerStrokes, px, py, r) : [s]));
+        } else {
+          p.strokes = p.strokes.flatMap((s) => (canTouch(s) ? splitStrokeByEraser(s, px, py, r) : [s]));
+        }
+      }
+      if (hitsShape) {
+        p.shapes = p.shapes.filter((sh) => sh.layerId !== p.activeLayerId || !hitTestShape(sh, px, py, r));
+      }
+      if (hitsTape) {
+        p.tapes = p.tapes.filter((tp) => tp.layerId !== p.activeLayerId || !hitTestTape(tp, px, py, r));
+      }
+    }, !eraserDirtyRef.current);
+    eraserDirtyRef.current = true;
+  };
+
   const handlePointerDown = (e: React.PointerEvent) => {
     if (tools.pencilOnlyMode && e.pointerType !== 'pen') return;
+    const activeLayer = page.layers.find((l) => l.id === page.activeLayerId);
+    if (!activeLayer || activeLayer.locked || !activeLayer.visible) {
+      toast('Active layer is locked or hidden', 'info');
+      return;
+    }
     if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current);
     (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
     const pt = toPagePoint(e);
+
+    if (tools.activeTool === 'eraser') {
+      isErasingRef.current = true;
+      eraserDirtyRef.current = false;
+      runEraserAt(pt.x, pt.y);
+      return;
+    }
+
     const isHl = tools.activeTool === 'highlighter';
     liveStrokeRef.current = {
       id: makeId('str'),
@@ -185,6 +256,11 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => 
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (tools.activeTool === 'eraser' && isErasingRef.current) {
+      const pt = toPagePoint(e);
+      runEraserAt(pt.x, pt.y);
+      return;
+    }
     const stroke = liveStrokeRef.current;
     if (!stroke) return;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent];
@@ -206,6 +282,11 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page, pdfAssetKey }) => 
   };
 
   const handlePointerUp = () => {
+    if (isErasingRef.current) {
+      isErasingRef.current = false;
+      eraserDirtyRef.current = false;
+      return;
+    }
     const stroke = liveStrokeRef.current;
     if (!stroke) return;
     liveStrokeRef.current = null;

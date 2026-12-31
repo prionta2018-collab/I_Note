@@ -698,15 +698,85 @@ export function hitTestTape(
 }
 
 export function hitTestShape(shape: ShapeObject, px: number, py: number, radius: number): boolean {
-  const left = Math.min(shape.x1, shape.x2) - radius;
-  const right = Math.max(shape.x1, shape.x2) + radius;
-  const top = Math.min(shape.y1, shape.y2) - radius;
-  const bottom = Math.max(shape.y1, shape.y2) + radius;
-  if (px < left || px > right || py < top || py > bottom) return false;
+  const pad = radius + shape.strokeWidth / 2;
+  const xMin = Math.min(shape.x1, shape.x2);
+  const xMax = Math.max(shape.x1, shape.x2);
+  const yMin = Math.min(shape.y1, shape.y2);
+  const yMax = Math.max(shape.y1, shape.y2);
+  if (px < xMin - pad || px > xMax + pad || py < yMin - pad || py > yMax + pad) return false;
+
   if (shape.kind === 'line' || shape.kind === 'arrow' || shape.kind === 'double-arrow') {
-    return distToSegment(px, py, shape.x1, shape.y1, shape.x2, shape.y2) <= radius + shape.strokeWidth;
+    return distToSegment(px, py, shape.x1, shape.y1, shape.x2, shape.y2) <= pad;
   }
-  return true;
+
+  // Filled shapes can be erased from anywhere inside their interior;
+  // unfilled shapes only match when the eraser touches their stroke outline!
+  if (shape.fillColor) return true;
+
+  const w = Math.max(1, xMax - xMin);
+  const h = Math.max(1, yMax - yMin);
+  const cx = (xMin + xMax) / 2;
+  const cy = (yMin + yMax) / 2;
+
+  if (shape.kind === 'ellipse') {
+    const rx = Math.max(1, w / 2);
+    const ry = Math.max(1, h / 2);
+    const nx = (px - cx) / rx;
+    const ny = (py - cy) / ry;
+    const distNorm = Math.hypot(nx, ny);
+    const outerRx = rx + pad;
+    const outerRy = ry + pad;
+    const innerRx = Math.max(0.1, rx - pad);
+    const innerRy = Math.max(0.1, ry - pad);
+    const insideOuter = Math.hypot((px - cx) / outerRx, (py - cy) / outerRy) <= 1;
+    const insideInner = rx > pad && ry > pad && Math.hypot((px - cx) / innerRx, (py - cy) / innerRy) < 1;
+    if (distNorm < 0.001 && rx > pad && ry > pad) return false;
+    return insideOuter && !insideInner;
+  }
+
+  const testPolygonEdges = (pts: Array<[number, number]>) => {
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (distToSegment(px, py, a[0], a[1], b[0], b[1]) <= pad) return true;
+    }
+    return false;
+  };
+
+  if (shape.kind === 'triangle') {
+    return testPolygonEdges([
+      [cx, yMin],
+      [xMax, yMax],
+      [xMin, yMax],
+    ]);
+  }
+  if (shape.kind === 'diamond') {
+    return testPolygonEdges([
+      [cx, yMin],
+      [xMax, cy],
+      [cx, yMax],
+      [xMin, cy],
+    ]);
+  }
+  if (shape.kind === 'star') {
+    const outerR = Math.min(w, h) / 2;
+    const innerR = outerR * 0.42;
+    const starPts: Array<[number, number]> = [];
+    for (let i = 0; i < 10; i++) {
+      const ang = (i * Math.PI) / 5 - Math.PI / 2;
+      const r = i % 2 === 0 ? outerR : innerR;
+      starPts.push([cx + Math.cos(ang) * r, cy + Math.sin(ang) * r]);
+    }
+    return testPolygonEdges(starPts);
+  }
+
+  // rect / rounded-rect perimeter
+  return testPolygonEdges([
+    [xMin, yMin],
+    [xMax, yMin],
+    [xMax, yMax],
+    [xMin, yMax],
+  ]);
 }
 
 /** Ray-casting point-in-polygon for freehand Lasso selection */

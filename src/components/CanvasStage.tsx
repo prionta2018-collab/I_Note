@@ -170,6 +170,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const eraserCursorRef = useRef<{ x: number; y: number; down: boolean } | null>(null);
   const eraserCircleElRef = useRef<HTMLDivElement>(null);
   const isPenDownRef = useRef(false);
+  const activeDrawingPointerIdRef = useRef<number | null>(null);
   const lastPenTimeRef = useRef(0);
   const detectedNoPressureRef = useRef<boolean | null>(null);
   const selDragRef = useRef<{ mode: 'move' | 'scale'; lastX: number; lastY: number } | null>(null);
@@ -178,10 +179,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const activeTouchesRef = useRef<Map<number, { x: number; y: number; startTime: number }>>(new Map());
   const touchPeakCountRef = useRef(0);
   const touchMovedRef = useRef(false);
+  const touchCancelledRef = useRef(false);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
-  // Keep canvas DPR crisp (capped at 2.5 for iPad memory efficiency on large zoomed pages)
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  // Cap backing canvas area safely under iPadOS Safari's ~16.7M pixel limit so large whiteboards never render blank!
+  const MAX_CANVAS_PIXELS = 15_000_000;
+  const rawDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const pageArea = Math.max(1, page.width * page.height);
+  const dpr = Math.min(rawDpr, Math.sqrt(MAX_CANVAS_PIXELS / pageArea));
   const canvasW = Math.round(page.width * dpr);
   const canvasH = Math.round(page.height * dpr);
 
@@ -405,8 +412,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         e.preventDefault();
         return;
       }
-      // In Pencil-Only mode (or Pan tool), allow native finger scrolling & pinch-zoom across the page!
+      // In Pencil-Only mode (or Pan tool), single-finger scrolls natively, while 2-finger pinch drives app zoom!
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          const d = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+          pinchStartRef.current = { dist: d, zoom: zoomRef.current };
+          touchMovedRef.current = true;
+        }
         return;
       }
       e.preventDefault();
@@ -420,13 +436,30 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
+        if (e.touches.length === 2 && pinchStartRef.current && pinchStartRef.current.dist > 10) {
+          e.preventDefault();
+          touchMovedRef.current = true;
+          const d = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+          setEditorZoom(pinchStartRef.current.zoom * (d / pinchStartRef.current.dist));
+        }
         return;
       }
       e.preventDefault();
     };
 
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartRef.current = null;
+      }
+    };
+
     canvas.addEventListener('touchstart', onTouchStart, { passive: false });
     canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
     canvas.addEventListener('contextmenu', blockSelection, { passive: false });
     stage.addEventListener('selectstart', blockSelection, { passive: false });
     stage.addEventListener('contextmenu', blockSelection, { passive: false });
@@ -434,11 +467,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => {
       canvas.removeEventListener('touchstart', onTouchStart);
       canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', onTouchEnd);
       canvas.removeEventListener('contextmenu', blockSelection);
       stage.removeEventListener('selectstart', blockSelection);
       stage.removeEventListener('contextmenu', blockSelection);
     };
-  }, [tools.activeTool, tools.pencilOnlyMode]);
+  }, [tools.activeTool, tools.pencilOnlyMode, setEditorZoom]);
 
   // Update live circular Eraser cursor directly on DOM (zero React re-render overhead = silky 60fps!)
   const updateEraserCursor = (pos: { x: number; y: number; down: boolean } | null) => {
@@ -480,6 +515,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       tiltX,
       tiltY,
       time,
+    };
+  };
+
+  const toPageDelta = (clientDx: number, clientDy: number) => {
+    const rad = (-(page.rotation || 0) * Math.PI) / 180;
+    const dx = clientDx / zoom;
+    const dy = clientDy / zoom;
+    return {
+      dx: dx * Math.cos(rad) - dy * Math.sin(rad),
+      dy: dx * Math.sin(rad) + dy * Math.cos(rad),
     };
   };
 
@@ -678,15 +723,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       lastPenTimeRef.current = Date.now();
     }
 
-    // Multi-touch tracking: in Pencil-Only mode, fingers natively scroll/pinch up & down (except quick tap on Study Tape or 2/3-finger tap Undo/Redo).
+    // Multi-touch tracking: in Pencil-Only mode, fingers natively scroll/pinch (except quick tap on Study Tape or 2/3-finger tap Undo/Redo).
     if (e.pointerType === 'touch') {
-      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 450) {
+      if (isPenDownRef.current || activeDrawingPointerIdRef.current !== null || Date.now() - lastPenTimeRef.current < 450) {
         return;
       }
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY, startTime: Date.now() });
       const count = activeTouchesRef.current.size;
       if (count > touchPeakCountRef.current) touchPeakCountRef.current = count;
-      if (count === 1) touchMovedRef.current = false;
+      if (count === 1) {
+        touchMovedRef.current = false;
+        touchCancelledRef.current = false;
+      }
       if (count === 2 && !tools.pencilOnlyMode) {
         const pts = Array.from(activeTouchesRef.current.values());
         pinchStartRef.current = {
@@ -694,6 +742,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           zoom,
         };
         liveStrokeRef.current = null;
+        activeDrawingPointerIdRef.current = null;
         drawLiveOverlay();
         return;
       }
@@ -706,6 +755,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         }
         return;
       }
+    }
+
+    // Track single active drawing pointer so accidental palm touches never hijack or terminate the current stroke!
+    if (activeDrawingPointerIdRef.current !== null && activeDrawingPointerIdRef.current !== e.pointerId) {
+      return;
     }
 
     if (tools.activeTool === 'pan') return;
@@ -729,6 +783,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     if (tools.activeTool === 'laser') {
+      activeDrawingPointerIdRef.current = e.pointerId;
       e.currentTarget.setPointerCapture(e.pointerId);
       laserTrailRef.current.push({ x: rawPt.x, y: rawPt.y, time: performance.now() });
       kickLaserLoop();
@@ -740,6 +795,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
+    activeDrawingPointerIdRef.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
 
     if (tools.activeTool === 'text') {
@@ -845,14 +901,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
 
     if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
-      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 700) {
+      if (isPenDownRef.current || activeDrawingPointerIdRef.current !== null || Date.now() - lastPenTimeRef.current < 700) {
         return;
       }
       const prev = activeTouchesRef.current.get(e.pointerId)!;
       if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 10) touchMovedRef.current = true;
       activeTouchesRef.current.set(e.pointerId, { ...prev, x: e.clientX, y: e.clientY });
 
-      if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
+      if (activeTouchesRef.current.size === 2 && pinchStartRef.current && !tools.pencilOnlyMode) {
         const pts = Array.from(activeTouchesRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         if (pinchStartRef.current.dist > 10) {
@@ -861,6 +917,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
       if (tools.pencilOnlyMode) return;
+    }
+
+    // Ignore secondary/palm pointers while another pointer owns the active stroke
+    if (activeDrawingPointerIdRef.current !== null && e.pointerId !== activeDrawingPointerIdRef.current) {
+      return;
     }
 
     const pt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
@@ -960,33 +1021,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     drawLiveOverlay();
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'pen') {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    if (e.pointerType === 'pen' && (activeDrawingPointerIdRef.current === null || activeDrawingPointerIdRef.current === e.pointerId)) {
       isPenDownRef.current = false;
       lastPenTimeRef.current = Date.now();
     }
 
     if (e.pointerType === 'touch') {
+      if (cancelled) touchCancelledRef.current = true;
       const rec = activeTouchesRef.current.get(e.pointerId);
       activeTouchesRef.current.delete(e.pointerId);
       if (activeTouchesRef.current.size < 2) pinchStartRef.current = null;
       if (activeTouchesRef.current.size === 0 && rec && Date.now() - lastPenTimeRef.current > 800) {
         const elapsed = Date.now() - rec.startTime;
-        if (!touchMovedRef.current && elapsed < 260) {
+        // Never treat a cancelled touch (scroll/pinch gesture handoff on iPadOS) as a 2/3-finger tap Undo/Redo!
+        if (!cancelled && !touchCancelledRef.current && !touchMovedRef.current && elapsed < 260) {
           if (touchPeakCountRef.current === 2) {
             undo();
             touchPeakCountRef.current = 0;
+            touchCancelledRef.current = false;
             return;
           }
           if (touchPeakCountRef.current === 3) {
             redo();
             touchPeakCountRef.current = 0;
+            touchCancelledRef.current = false;
             return;
           }
         }
         touchPeakCountRef.current = 0;
+        touchCancelledRef.current = false;
       }
     }
+
+    // Ignore pointerup/cancel from secondary palm touches while the active drawing pointer is still down!
+    if (activeDrawingPointerIdRef.current !== null && e.pointerId !== activeDrawingPointerIdRef.current) {
+      return;
+    }
+    activeDrawingPointerIdRef.current = null;
 
     if (snapTimerRef.current) {
       clearTimeout(snapTimerRef.current);
@@ -1085,8 +1157,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const onSelectionPointerMove = (e: React.PointerEvent) => {
     if (!selDragRef.current || !selection.bounds) return;
     e.stopPropagation();
-    const dx = (e.clientX - selDragRef.current.lastX) / zoom;
-    const dy = (e.clientY - selDragRef.current.lastY) / zoom;
+    const { dx, dy } = toPageDelta(
+      e.clientX - selDragRef.current.lastX,
+      e.clientY - selDragRef.current.lastY
+    );
     selDragRef.current.lastX = e.clientX;
     selDragRef.current.lastY = e.clientY;
     if (selDragRef.current.mode === 'move') {
@@ -1142,21 +1216,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Layer 2: Committed vector ink & shapes */}
       <canvas ref={inkCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
 
-      {/* Layer 3: Live Drawing Surface (Apple Pencil draws; fingers scroll smoothly in Pencil-Only mode!) */}
+      {/* Layer 3: Live Drawing Surface (Apple Pencil draws; 1-finger scrolls natively & 2-finger pinches zoom in Pencil-Only mode!) */}
       <canvas
         ref={liveCanvasRef}
         style={{
-          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y pinch-zoom' : 'none',
+          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y' : 'none',
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={(e) => handlePointerUp(e, false)}
         onPointerLeave={() => {
           if (tools.activeTool === 'eraser') updateEraserCursor(null);
         }}
         onPointerCancel={(e) => {
-          isPenDownRef.current = false;
-          handlePointerUp(e);
+          handlePointerUp(e, true);
         }}
         className={`absolute inset-0 w-full h-full z-10 ink-surface ${
           tools.activeTool === 'pan'
@@ -1209,14 +1282,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 onDragStart={(e) => {
                   if (layer.locked || !canEditObjects) return;
                   e.stopPropagation();
-                  pushActiveHistorySnapshot();
                   setSelectedObjectId(im.id);
                   const startX = e.clientX;
                   const startY = e.clientY;
                   const origX = im.x;
                   const origY = im.y;
+                  let snapshotted = false;
                   const onMove = (ev: PointerEvent) => {
-                    updateImage(im.id, { x: origX + (ev.clientX - startX) / zoom, y: origY + (ev.clientY - startY) / zoom });
+                    if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+                    if (!snapshotted) {
+                      pushActiveHistorySnapshot();
+                      snapshotted = true;
+                    }
+                    const { dx, dy } = toPageDelta(ev.clientX - startX, ev.clientY - startY);
+                    updateImage(im.id, { x: origX + dx, y: origY + dy });
                   };
                   const onUp = () => {
                     window.removeEventListener('pointermove', onMove);
@@ -1228,13 +1307,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 onResizeStart={(e) => {
                   if (layer.locked || !canEditObjects) return;
                   e.stopPropagation();
-                  pushActiveHistorySnapshot();
                   const startX = e.clientX;
+                  const startY = e.clientY;
                   const origW = im.width;
                   const origH = im.height;
                   const ratio = origH / Math.max(1, origW);
+                  let snapshotted = false;
                   const onMove = (ev: PointerEvent) => {
-                    const nw = Math.max(36, origW + (ev.clientX - startX) / zoom);
+                    if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+                    if (!snapshotted) {
+                      pushActiveHistorySnapshot();
+                      snapshotted = true;
+                    }
+                    const { dx } = toPageDelta(ev.clientX - startX, ev.clientY - startY);
+                    const nw = Math.max(36, origW + dx);
                     updateImage(im.id, { width: nw, height: Math.round(nw * ratio) });
                   };
                   const onUp = () => {
@@ -1287,15 +1373,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               onPointerDown={(e) => {
                 if (editing || layer.locked || !canInteractText) return;
                 e.stopPropagation();
-                pushActiveHistorySnapshot();
                 setSelectedObjectId(t.id);
                 const startX = e.clientX;
                 const startY = e.clientY;
                 const ox = t.x;
                 const oy = t.y;
+                let snapshotted = false;
                 const onMove = (ev: PointerEvent) => {
                   if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
-                  updateText(t.id, { x: ox + (ev.clientX - startX) / zoom, y: oy + (ev.clientY - startY) / zoom });
+                  if (!snapshotted) {
+                    pushActiveHistorySnapshot();
+                    snapshotted = true;
+                  }
+                  const { dx, dy } = toPageDelta(ev.clientX - startX, ev.clientY - startY);
+                  updateText(t.id, { x: ox + dx, y: oy + dy });
                 };
                 const onUp = () => {
                   window.removeEventListener('pointermove', onMove);

@@ -39,6 +39,13 @@ export const NewNotebookModal: React.FC = () => {
   );
   const [tagInput, setTagInput] = useState('');
 
+  // Reset folder & defaults whenever the New Document modal opens so notes created inside a folder land there!
+  useEffect(() => {
+    if (activeModal === 'new-notebook') {
+      setFolderId(libraryFilter.kind === 'folder' ? libraryFilter.folderId : null);
+    }
+  }, [activeModal, libraryFilter]);
+
   if (activeModal !== 'new-notebook') return null;
 
   const handleSubmit = async (e: React.FormEvent) => {

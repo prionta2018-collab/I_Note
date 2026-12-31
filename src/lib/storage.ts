@@ -160,6 +160,28 @@ export const storage = {
     else await db.delete('meta', 'driveFolderIds');
   },
 
+  async getSyncTombstones(): Promise<{
+    deletedFolders: Array<{ id: string; deletedAt: number }>;
+    deletedStudySets: Array<{ id: string; deletedAt: number }>;
+  }> {
+    const db = await getDB();
+    const val = (await db.get('meta', 'syncTombstones')) as
+      | { deletedFolders?: Array<{ id: string; deletedAt: number }>; deletedStudySets?: Array<{ id: string; deletedAt: number }> }
+      | undefined;
+    return {
+      deletedFolders: val?.deletedFolders ?? [],
+      deletedStudySets: val?.deletedStudySets ?? [],
+    };
+  },
+
+  async setSyncTombstones(tombstones: {
+    deletedFolders: Array<{ id: string; deletedAt: number }>;
+    deletedStudySets: Array<{ id: string; deletedAt: number }>;
+  }) {
+    const db = await getDB();
+    await db.put('meta', tombstones, 'syncTombstones');
+  },
+
   async getStorageEstimate(): Promise<{ usageBytes: number; quotaBytes: number; blobCount: number }> {
     const db = await getDB();
     const blobCount = await db.count('blobs');
