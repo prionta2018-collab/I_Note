@@ -386,7 +386,7 @@ const OutlineTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ note
   );
 };
 
-/* ---------------- LAYERS TAB (Noteful Pro Grade) ---------------- */
+/* ---------------- LAYERS TAB ---------------- */
 const LayersTab: React.FC<{ page: NotebookPage }> = ({ page }) => {
   const {
     addLayer,
@@ -763,7 +763,7 @@ const AudioTab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebo
   );
 };
 
-/* ---------------- RESEARCH & CALC TAB (Notes Plus Inspired) ---------------- */
+/* ---------------- RESEARCH & CALC TAB ---------------- */
 const ResearchTab: React.FC<{ page: NotebookPage }> = ({ page }) => {
   const { addText, toast } = useAppStore();
   const [expr, setExpr] = useState('sqrt(144) + 3^2');

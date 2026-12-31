@@ -161,7 +161,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
   const touchMovedRef = useRef(false);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
 
-  // Keep canvas DPR crisp (capped at 2.5 for iPad A16 memory efficiency on large zoomed pages)
+  // Keep canvas DPR crisp (capped at 2.5 for iPad memory efficiency on large zoomed pages)
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const canvasW = Math.round(page.width * dpr);
   const canvasH = Math.round(page.height * dpr);
@@ -737,7 +737,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       stroke.useVelocity = detectPressureVariance(stroke.points, tools.pencilInputMode);
     }
 
-    // Hold-to-Snap Smart Shape Recognizer (Goodnotes / Noteful / Notes Plus / Freenotes)
+    // Hold-to-Snap Smart Shape Recognizer
     if (tools.holdToSnap && stroke.kind !== 'highlighter' && !settings.showRuler && stroke.points.length > 6) {
       if (snapTimerRef.current) clearTimeout(snapTimerRef.current);
       snappedShapeRef.current = null;

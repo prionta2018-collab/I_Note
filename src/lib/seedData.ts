@@ -152,7 +152,7 @@ export function createSeedData(): {
             y: 142,
             width: 670,
             height: 52,
-            text: 'Your personal iPad 11th Gen studio combining Goodnotes, Noteful, Freenotes & Notes Plus — backed by your own Google Drive.',
+            text: 'Your personal iPad note-taking & PDF studio — backed by your own Google Drive.',
             fontFamily: 'sans',
             fontSize: 16,
             color: '#4B5563',
@@ -303,7 +303,7 @@ export function createSeedData(): {
     {
       id: 'ss_demo',
       title: 'I_Note Shortcuts & Tips',
-      description: 'Quick active-recall deck to master your iPad 11th gen workflow.',
+      description: 'Quick active-recall deck to master your iPad workflow.',
       tags: ['guide/ipad'],
       createdAt: now - 3600_000,
       updatedAt: now - 3600_000,

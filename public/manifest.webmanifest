@@ -1,7 +1,7 @@
 {
   "name": "I_Note — iPad Notes & PDF Studio",
   "short_name": "I_Note",
-  "description": "Personal iPad 11th Gen handwriting, PDF annotation, layers, tape, audio sync, and study sets — backed by your own Google Drive.",
+  "description": "Personal iPad handwriting, PDF annotation, layers, tape, audio sync, and study sets — backed by your own Google Drive.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

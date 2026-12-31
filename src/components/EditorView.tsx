@@ -119,7 +119,7 @@ export const EditorView: React.FC = () => {
               </button>
             </div>
 
-            {/* Center: Open Document Tabs (Goodnotes / Noteful multi-tab flow) */}
+            {/* Center: Open Document Tabs */}
             <div className="flex-1 flex items-center gap-1 overflow-x-auto thin-scroll px-1">
               {openTabIds.map((tid) => {
                 const nb = notebooks.find((n) => n.id === tid);

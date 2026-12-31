@@ -106,7 +106,7 @@ export const StudySetsView: React.FC = () => {
         <div>
           <h3 className="text-base font-bold">Study Sets & Spaced Repetition</h3>
           <p className="text-xs text-ink-subtle mt-0.5">
-            Active-recall flashcards inspired by Goodnotes Study Sets, scheduled with SM-2 intervals.
+            Active-recall flashcards scheduled with SM-2 spaced repetition intervals.
           </p>
         </div>
         <form onSubmit={handleCreateDeck} className="flex gap-2">

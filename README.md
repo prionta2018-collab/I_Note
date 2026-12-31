@@ -1,37 +1,36 @@
-# I_Note — iPad 11th Gen Note-Taking & PDF Studio
+# I_Note — iPad Note-Taking & PDF Studio
 
-A local-first, offline-capable Progressive Web App (PWA) crafted specifically for the **iPad (11th generation, A16)** — combining the signature workflows of **Goodnotes 6**, **Noteful**, **Freenotes**, and **Notes Plus**, with **your own Google Drive** as the cloud storage backend and ready-to-deploy **Firebase Hosting** configuration.
-
----
-
-## Feature Matrix (Benchmarked Against Paid iPad Apps)
-
-| Feature | Goodnotes | Noteful | Freenotes | Notes Plus | I_Note |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| Fountain / Ballpoint / Brush / Pencil Ink | Yes | Yes | Yes | Yes | Yes (`perfect-freehand`) |
-| Apple Pencil 1st Gen Pressure & USB-C Velocity+Tilt Fallback | Yes | Yes | Yes | — | Auto-detected |
-| Palm Rejection (Pencil-Only Mode) & 2/3-Finger Undo/Redo | Yes | Yes | Yes | Yes | Yes |
-| Selective Eraser (Stroke / Precision / Highlighter-Only) | Yes | Yes | Yes | Yes | Yes |
-| Hold-to-Snap Smart Shapes + Shapes Library | Yes | Yes | Yes | Yes | Yes |
-| Multi-Layer Editing (Visibility, Lock, Opacity, Merge, Export) | Limited | Yes (Pro) | Yes | — | Yes (Unlimited) |
-| Interactive Study Tape (Tap to Reveal / Hide) | Yes | Yes | — | — | Yes |
-| Zoom Writing Box with Auto-Advance | Yes | Yes | Yes | Yes | Yes |
-| Digital Rotatable Ruler with Edge Snapping | — | — | — | — | Yes |
-| Laser Pointer (Fading Trail & Presenter Dot) | Yes | — | — | — | Yes |
-| PDF Import, Embedded Outlines & Clickable Hyperlinks | Yes | Yes | Yes | Yes | Yes (`pdfjs-dist`) |
-| Real Flattened Vector PDF Export (with Layer/Tape Control) | Yes | Yes | Yes | Yes | Yes (`pdf-lib`) |
-| Audio Recording Synced to Ink Stroke Timestamps | Yes | Yes | Yes | Yes | Yes (`MediaRecorder`) |
-| 15 Paper Templates + 5 Themes + Infinite Whiteboard | Yes | Yes | Yes | Yes | Yes |
-| Nested Folders, Nested `#tags`, Favorites & Open Tabs | Partial | Yes | Partial | Partial | Yes |
-| Built-in Stickers & Custom "My Elements" Library | Yes | Yes | Yes | — | Yes |
-| Study Sets / Spaced Repetition Flashcards (SM-2) | Yes | — | — | — | Yes |
-| Safe Scientific Calculator & Wikipedia Research Clipper | — | — | — | Browser | Yes |
-| Optional AI OCR, Summaries, Math Solver & Auto-Flashcards | Yes | — | Yes | — | Yes (Bring-your-own Gemini key) |
-| Own Google Drive Storage (`My Drive/I_Note/`) | Backup | Backup | — | Backup | Primary Storage |
+A local-first, offline-capable Progressive Web App (PWA) crafted specifically for **iPad**, with **your own Google Drive** as the cloud storage backend and ready-to-deploy **Firebase Hosting** configuration.
 
 ---
 
-## iPad 11th Gen (A16) Experience
+## Features
+
+| Category | Included in I_Note |
+| --- | --- |
+| **Digital Ink** | Fountain, Ballpoint, Brush & Pencil pens (`perfect-freehand`) + chisel Highlighter with Straight Line mode |
+| **Apple Pencil** | Hardware pressure + tilt support, plus automatic **velocity + tilt** fallback for Apple Pencil (USB-C) |
+| **Touch & Gestures** | Palm rejection (Pencil-Only mode), 2-finger tap Undo, 3-finger tap Redo, pinch-to-zoom up to 400% |
+| **Selective Eraser** | Stroke eraser, Precision segment splitting, and Highlighter-Only mode |
+| **Smart Shapes** | Hold-to-snap shape recognition plus shape library (lines, arrows, boxes, ellipses, triangles, diamonds, stars) |
+| **Layers** | Unlimited named layers with visibility, lock, opacity, reorder, duplicate, merge down & export toggles |
+| **Study Tape** | Interactive masking strips to cover answers — tap to reveal or hide for active recall |
+| **Zoom Writing Box** | Magnified writing strip with margin Return/Left/Right controls and Auto-Advance |
+| **Digital Ruler** | Draggable, rotatable ruler with degree readout and ink edge snapping |
+| **Laser Pointer** | Fading ink trail and presenter dot modes for fullscreen presentation |
+| **PDFs & Export** | PDF import (`pdfjs-dist`), embedded outlines, clickable hyperlinks & flattened PDF/PNG/JSON export (`pdf-lib`) |
+| **Audio Sync** | Lecture/meeting recording (`MediaRecorder`) linked to ink stroke timestamps with `0.75×–2×` playback |
+| **Templates & Canvases** | 15 vector paper templates, 5 paper color themes, 8 covers & Infinite Whiteboards |
+| **Organization** | Nested folders, nested `#tags`, Favorites, Open Tabs, Bookmarks & global search |
+| **Stickers & Elements** | 15 built-in vector stickers/sticky notes/washi strips + custom PNG/SVG uploads |
+| **Study Sets** | Flashcard decks with 3D flip review and SM-2 spaced repetition scheduling |
+| **Research Tools** | Safe scientific calculator and Wikipedia lookup with one-click clip to page |
+| **Optional AI** | Bring-your-own Gemini API key (stored locally only) for OCR, summaries, math solving & flashcard generation |
+| **Cloud Storage** | Own Google Drive (`My Drive/I_Note/`) with offline-first IndexedDB caching and conflict resolution |
+
+---
+
+## iPad Experience
 
 - **Apple Pencil (USB-C)** lacks hardware pressure sensors, so I_Note automatically detects flat pressure and drives **Fountain Pen & Brush Pen** line modulation using **stroke velocity + tilt**.
 - **Apple Pencil (1st gen)** uses true hardware `event.pressure` and `tiltX`/`tiltY`.

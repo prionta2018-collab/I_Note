@@ -315,7 +315,7 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-3">
-                <div className="font-bold">Apple Pencil (iPad 11th Gen) Optimization</div>
+                <div className="font-bold">Apple Pencil (iPad) Optimization</div>
                 <label className="flex items-center justify-between">
                   <span>Palm Rejection (Pencil-Only Drawing)</span>
                   <input
@@ -405,7 +405,7 @@ export const SettingsModal: React.FC = () => {
                 Download Full Workspace Backup (.json)
               </button>
               <p className="text-[11px] text-ink-subtle">
-                Tip for iPad 11th Gen: Open I_Note in Safari → Share → <strong>Add to Home Screen</strong> for the full-screen standalone app experience!
+                Tip for iPad: Open I_Note in Safari → Share → <strong>Add to Home Screen</strong> for the full-screen standalone app experience!
               </p>
             </div>
           )}

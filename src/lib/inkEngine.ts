@@ -356,7 +356,7 @@ export function renderShape(ctx: CanvasRenderingContext2D, shape: ShapeObject) {
 }
 
 /**
- * Smart Shape Recognizer (Goodnotes / Noteful / Notes Plus / Freenotes hold-to-snap):
+ * Smart Shape Recognizer (hold-to-snap):
  * Detects straight lines, circles/ellipses, rectangles, triangles, and diamonds.
  */
 export function recognizeShape(
