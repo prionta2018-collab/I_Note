@@ -1,10 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  Copy,
-  Layers,
-  Trash2,
-  X,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useAppStore } from '../store/useAppStore';
 import {
   detectPressureVariance,
@@ -21,7 +16,7 @@ import {
   splitStrokeByEraser,
   trimStrokeByEraser,
 } from '../lib/inkEngine';
-import { renderTemplateToCanvas } from '../lib/templates';
+import { PAPER_THEMES, renderTemplateToCanvas } from '../lib/templates';
 import { extractPdfPageLinks, getOrLoadPdfFromStorage, renderPdfPageToCanvas } from '../lib/pdfService';
 import { storage } from '../lib/storage';
 import { makeId } from '../lib/id';
@@ -38,6 +33,7 @@ import type {
   TapeStyle,
 } from '../types';
 import { RulerOverlay } from './RulerOverlay';
+import { PasteContextMenu, SelectionContextMenu } from './SelectionContextMenu';
 
 interface CanvasStageProps {
   notebook: Notebook;
@@ -120,6 +116,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     zoomBox,
     setZoomBox,
     selection,
+    selectionClipboard,
     setSelection,
     clearSelection,
     updateTools,
@@ -127,17 +124,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     addShape,
     addText,
     updateText,
+    deleteText,
+    addImage,
     updateImage,
     addTape,
     toggleTapeReveal,
     mutateActivePage,
     pushActiveHistorySnapshot,
     deleteSelection,
-    recolorSelection,
+    copySelection,
+    cutSelection,
+    pasteClipboardAt,
+    updateSelectionStyle,
     duplicateSelection,
+    groupSelection,
+    bringSelectionToFront,
+    sendSelectionToBack,
+    selectAllOnActiveLayer,
     moveSelectionToLayer,
     moveSelectionBy,
     scaleSelection,
+    addCustomSticker,
     requestAudioSeek,
     undo,
     redo,
@@ -149,11 +156,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const inkCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const selectionBoxRef = useRef<HTMLDivElement>(null);
+  const textareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
 
   const [pdfLinks, setPdfLinks] = useState<PdfLinkRect[]>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
-  const [moveLayerMenu, setMoveLayerMenu] = useState(false);
+  const [resizeMode, setResizeMode] = useState(false);
+  const [isDraggingSel, setIsDraggingSel] = useState(false);
+  const [selAnchorRect, setSelAnchorRect] = useState<DOMRect | null>(null);
+  const [pasteMenu, setPasteMenu] = useState<{ clientX: number; clientY: number; pageX: number; pageY: number } | null>(null);
 
   // Active gesture / drawing refs (kept out of React state for crisp 60fps Apple Pencil latency!)
   const liveStrokeRef = useRef<Stroke | null>(null);
@@ -173,7 +185,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const activeDrawingPointerIdRef = useRef<number | null>(null);
   const lastPenTimeRef = useRef(0);
   const detectedNoPressureRef = useRef<boolean | null>(null);
-  const selDragRef = useRef<{ mode: 'move' | 'scale'; lastX: number; lastY: number } | null>(null);
+  const selDragRef = useRef<{
+    pointerId: number;
+    mode: 'move' | 'scale-br' | 'scale-bl' | 'scale-tr' | 'scale-tl';
+    lastX: number;
+    lastY: number;
+    pendingDx: number;
+    pendingDy: number;
+    rafId: number | null;
+  } | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   // Multi-touch gesture tracking (2-finger tap undo, 3-finger tap redo, pinch zoom)
   const activeTouchesRef = useRef<Map<number, { x: number; y: number; startTime: number }>>(new Map());
@@ -381,6 +403,67 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => {
       if (laserRafRef.current !== null) cancelAnimationFrame(laserRafRef.current);
       if (snapTimerRef.current) clearTimeout(snapTimerRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
+
+  // Reset selection UI flags whenever selection clears or active page changes
+  useEffect(() => {
+    if (!isActivePage || !selection.bounds) {
+      setResizeMode(false);
+      setIsDraggingSel(false);
+      setSelAnchorRect(null);
+    }
+  }, [isActivePage, selection.bounds?.x, selection.bounds?.y, selection.bounds?.width, selection.bounds?.height]);
+
+  const updateSelAnchorRect = useCallback(() => {
+    const el = selectionBoxRef.current;
+    if (!el || !selection.bounds || !isActivePage) {
+      setSelAnchorRect(null);
+      return;
+    }
+    setSelAnchorRect(el.getBoundingClientRect());
+  }, [isActivePage, selection.bounds]);
+
+  useEffect(() => {
+    if (!isActivePage || !selection.bounds) return;
+    updateSelAnchorRect();
+    const scrollEl = stageRef.current?.closest('.ios-scroll');
+    const onScroll = () => updateSelAnchorRect();
+    window.addEventListener('resize', onScroll);
+    scrollEl?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onScroll);
+      scrollEl?.removeEventListener('scroll', onScroll);
+    };
+  }, [isActivePage, selection.bounds, zoom, updateSelAnchorRect]);
+
+  // Hard-lock non-passive touch listeners on the lasso selection box so dragging NEVER scrolls or swipes the page on iPadOS!
+  useEffect(() => {
+    const el = selectionBoxRef.current;
+    if (!el) return;
+    const stopTouch = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    el.addEventListener('touchstart', stopTouch, { passive: false });
+    el.addEventListener('touchmove', stopTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', stopTouch);
+      el.removeEventListener('touchmove', stopTouch);
+    };
+  }, [isActivePage, Boolean(selection.bounds)]);
+
+  // Block iPadOS Safari page-level pinch gesture (keeps zoom strictly inside I_Note canvas!)
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const preventGesture = (e: Event) => e.preventDefault();
+    stage.addEventListener('gesturestart', preventGesture, { passive: false });
+    stage.addEventListener('gesturechange', preventGesture, { passive: false });
+    return () => {
+      stage.removeEventListener('gesturestart', preventGesture);
+      stage.removeEventListener('gesturechange', preventGesture);
     };
   }, []);
 
@@ -413,6 +496,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         return;
       }
       // In Pencil-Only mode (or Pan tool), single-finger scrolls natively, while 2-finger pinch drives app zoom!
+      // In Text tool, allow direct finger taps to place & focus text immediately!
+      if (tools.activeTool === 'text') {
+        return;
+      }
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
         if (e.touches.length === 2) {
           e.preventDefault();
@@ -435,6 +522,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         e.preventDefault();
         return;
       }
+    if (tools.activeTool === 'text') {
+      return;
+    }
       if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
         if (e.touches.length === 2 && pinchStartRef.current && pinchStartRef.current.dist > 10) {
           e.preventDefault();
@@ -653,13 +743,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     };
 
     const visibleIds = new Set(page.layers.filter((l) => l.visible && !l.locked).map((l) => l.id));
+    const hitGroups = new Set<string>();
 
     for (const s of page.strokes) {
       if (!visibleIds.has(s.layerId)) continue;
       if (s.points.some((pt) => pointInPolygon(pt.x, pt.y, poly))) {
         strokeIds.push(s.id);
-        const b = getStrokeBounds(s);
-        expand(b.minX, b.minY, b.maxX, b.maxY);
+        if (s.groupId) hitGroups.add(s.groupId);
       }
     }
     for (const sh of page.shapes) {
@@ -668,29 +758,72 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const cy = (sh.y1 + sh.y2) / 2;
       if (pointInPolygon(cx, cy, poly)) {
         shapeIds.push(sh.id);
-        expand(Math.min(sh.x1, sh.x2), Math.min(sh.y1, sh.y2), Math.max(sh.x1, sh.x2), Math.max(sh.y1, sh.y2));
+        if (sh.groupId) hitGroups.add(sh.groupId);
       }
     }
     for (const t of page.texts) {
       if (!visibleIds.has(t.layerId)) continue;
       if (pointInPolygon(t.x + t.width / 2, t.y + t.height / 2, poly)) {
         textIds.push(t.id);
-        expand(t.x, t.y, t.x + t.width, t.y + t.height);
+        if (t.groupId) hitGroups.add(t.groupId);
       }
     }
     for (const im of page.images) {
       if (!visibleIds.has(im.layerId)) continue;
       if (pointInPolygon(im.x + im.width / 2, im.y + im.height / 2, poly)) {
         imageIds.push(im.id);
-        expand(im.x, im.y, im.x + im.width, im.y + im.height);
+        if (im.groupId) hitGroups.add(im.groupId);
       }
     }
     for (const tp of page.tapes) {
       if (!visibleIds.has(tp.layerId)) continue;
       if (pointInPolygon(tp.x + tp.width / 2, tp.y + tp.height / 2, poly)) {
         tapeIds.push(tp.id);
-        expand(tp.x, tp.y, tp.x + tp.width, tp.y + tp.height);
+        if (tp.groupId) hitGroups.add(tp.groupId);
       }
+    }
+
+    // Automatically expand selection to full groups if any member was lassoed!
+    if (hitGroups.size > 0) {
+      page.strokes.forEach((s) => {
+        if (visibleIds.has(s.layerId) && s.groupId && hitGroups.has(s.groupId) && !strokeIds.includes(s.id)) strokeIds.push(s.id);
+      });
+      page.shapes.forEach((sh) => {
+        if (visibleIds.has(sh.layerId) && sh.groupId && hitGroups.has(sh.groupId) && !shapeIds.includes(sh.id)) shapeIds.push(sh.id);
+      });
+      page.texts.forEach((t) => {
+        if (visibleIds.has(t.layerId) && t.groupId && hitGroups.has(t.groupId) && !textIds.includes(t.id)) textIds.push(t.id);
+      });
+      page.images.forEach((im) => {
+        if (visibleIds.has(im.layerId) && im.groupId && hitGroups.has(im.groupId) && !imageIds.includes(im.id)) imageIds.push(im.id);
+      });
+      page.tapes.forEach((tp) => {
+        if (visibleIds.has(tp.layerId) && tp.groupId && hitGroups.has(tp.groupId) && !tapeIds.includes(tp.id)) tapeIds.push(tp.id);
+      });
+    }
+
+    for (const id of strokeIds) {
+      const s = page.strokes.find((x) => x.id === id);
+      if (s) {
+        const b = getStrokeBounds(s);
+        expand(b.minX, b.minY, b.maxX, b.maxY);
+      }
+    }
+    for (const id of shapeIds) {
+      const sh = page.shapes.find((x) => x.id === id);
+      if (sh) expand(Math.min(sh.x1, sh.x2), Math.min(sh.y1, sh.y2), Math.max(sh.x1, sh.x2), Math.max(sh.y1, sh.y2));
+    }
+    for (const id of textIds) {
+      const t = page.texts.find((x) => x.id === id);
+      if (t) expand(t.x, t.y, t.x + t.width, t.y + t.height);
+    }
+    for (const id of imageIds) {
+      const im = page.images.find((x) => x.id === id);
+      if (im) expand(im.x, im.y, im.x + im.width, im.y + im.height);
+    }
+    for (const id of tapeIds) {
+      const tp = page.tapes.find((x) => x.id === id);
+      if (tp) expand(tp.x, tp.y, tp.x + tp.width, tp.y + tp.height);
     }
 
     const total = strokeIds.length + shapeIds.length + textIds.length + imageIds.length + tapeIds.length;
@@ -710,20 +843,99 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     setSelection(nextSel);
   };
 
+  /** Create a text box AND focus its textarea synchronously inside the user gesture so iPadOS keyboard pops immediately! */
+  const createAndFocusText = (px: number, py: number, initialText = '') => {
+    const id = makeId('txt');
+    const safeX = Math.max(16, Math.min(page.width - 256, px - 12));
+    const safeY = Math.max(16, Math.min(page.height - 64, py - 16));
+    flushSync(() => {
+      addText({
+        id,
+        layerId: page.activeLayerId,
+        x: safeX,
+        y: safeY,
+        width: 240,
+        height: 44,
+        text: initialText,
+        fontFamily: tools.textFontFamily,
+        fontSize: tools.textFontSize,
+        color: tools.textColor,
+        backgroundColor: null,
+        borderColor: null,
+        bold: false,
+        italic: false,
+        underline: false,
+        align: 'left',
+        createdAt: Date.now(),
+      });
+      setEditingTextId(id);
+    });
+    const ta = textareaRefs.current.get(id);
+    if (ta) {
+      ta.focus();
+      const len = ta.value.length;
+      try {
+        ta.setSelectionRange(len, len);
+      } catch {
+        // ignore selection range unsupported errors
+      }
+    }
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const startLongPressWatcher = (pointerId: number, clientX: number, clientY: number) => {
+    cancelLongPress();
+    longPressOriginRef.current = { x: clientX, y: clientY, pointerId };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      const pt = toPagePoint(clientX, clientY);
+      liveStrokeRef.current = null;
+      lassoPolyRef.current = [];
+      drawLiveOverlay();
+      setPasteMenu({ clientX, clientY, pageX: pt.x, pageY: pt.y });
+    }, 520);
+  };
+
   // Pointer handlers on the active canvas surface
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     setSelectedObjectId(null);
-    // Clear any accidental native WebKit text selection immediately
-    if (typeof window !== 'undefined') {
-      window.getSelection()?.removeAllRanges();
-    }
+    if (pasteMenu) setPasteMenu(null);
 
     if (e.pointerType === 'pen') {
       isPenDownRef.current = true;
       lastPenTimeRef.current = Date.now();
     }
 
-    // Multi-touch tracking: in Pencil-Only mode, fingers natively scroll/pinch (except quick tap on Study Tape or 2/3-finger tap Undo/Redo).
+    // Text tool ALWAYS accepts finger, Apple Pencil, AND mouse — even when Pencil-Only Mode is ON!
+    if (tools.activeTool === 'text') {
+      if (!isActivePage) onActivatePage();
+      if (isActiveLayerLocked()) {
+        toast('Active layer is locked or hidden', 'info');
+        return;
+      }
+      // If user is already editing a text box, let blur commit first without placing a duplicate box
+      if (editingTextId) {
+        return;
+      }
+      e.preventDefault();
+      const rawPt = toPagePoint(e.clientX, e.clientY);
+      createAndFocusText(rawPt.x, rawPt.y);
+      return;
+    }
+
+    // Clear any accidental native WebKit text selection immediately for drawing tools
+    if (typeof window !== 'undefined') {
+      window.getSelection()?.removeAllRanges();
+    }
+
+    // Multi-touch tracking: in Pencil-Only mode, fingers natively scroll/pinch (plus tap Study Tape, long-press Paste, or 2/3-finger tap Undo/Redo).
     if (e.pointerType === 'touch') {
       if (isPenDownRef.current || activeDrawingPointerIdRef.current !== null || Date.now() - lastPenTimeRef.current < 450) {
         return;
@@ -736,6 +948,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         touchCancelledRef.current = false;
       }
       if (count === 2 && !tools.pencilOnlyMode) {
+        cancelLongPress();
         const pts = Array.from(activeTouchesRef.current.values());
         pinchStartRef.current = {
           dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
@@ -746,13 +959,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         drawLiveOverlay();
         return;
       }
-      if (count >= 2) return;
+      if (count >= 2) {
+        cancelLongPress();
+        return;
+      }
       if (tools.pencilOnlyMode) {
         const touchPt = toPagePoint(e.clientX, e.clientY);
         const hitTape = findTapeAt(touchPt.x, touchPt.y);
         if (hitTape) {
           toggleTapeReveal(hitTape.id);
+          return;
         }
+        // Stationary single-finger long-press opens the Paste menu on iPad!
+        startLongPressWatcher(e.pointerId, e.clientX, e.clientY);
         return;
       }
     }
@@ -769,6 +988,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     e.preventDefault();
 
     const rawPt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
+
+    // Long-press on empty canvas in Lasso mode opens the Paste menu!
+    if (tools.activeTool === 'lasso') {
+      startLongPressWatcher(e.pointerId, e.clientX, e.clientY);
+    }
 
     // Audio Sync Jump mode: tap stroke to seek lecture audio
     if (tools.activeTool === 'audio-jump') {
@@ -797,31 +1021,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     activeDrawingPointerIdRef.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
-
-    if (tools.activeTool === 'text') {
-      const id = makeId('txt');
-      addText({
-        id,
-        layerId: page.activeLayerId,
-        x: Math.max(12, rawPt.x - 10),
-        y: Math.max(12, rawPt.y - 12),
-        width: 240,
-        height: 44,
-        text: '',
-        fontFamily: tools.textFontFamily,
-        fontSize: tools.textFontSize,
-        color: tools.textColor,
-        backgroundColor: null,
-        borderColor: null,
-        bold: false,
-        italic: false,
-        underline: false,
-        align: 'left',
-        createdAt: Date.now(),
-      });
-      setEditingTextId(id);
-      return;
-    }
 
     if (tools.activeTool === 'eraser') {
       eraserDirtyRef.current = false;
@@ -896,6 +1095,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (longPressOriginRef.current && longPressOriginRef.current.pointerId === e.pointerId) {
+      if (Math.hypot(e.clientX - longPressOriginRef.current.x, e.clientY - longPressOriginRef.current.y) > 10) {
+        cancelLongPress();
+      }
+    }
     if (e.pointerType === 'pen') {
       lastPenTimeRef.current = Date.now();
     }
@@ -1022,6 +1226,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    cancelLongPress();
     if (e.pointerType === 'pen' && (activeDrawingPointerIdRef.current === null || activeDrawingPointerIdRef.current === e.pointerId)) {
       isPenDownRef.current = false;
       lastPenTimeRef.current = Date.now();
@@ -1146,35 +1351,274 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   };
 
-  // Dragging lasso selection box (snapshots history once on drag start for clean Undo!)
-  const onSelectionPointerDown = (e: React.PointerEvent, mode: 'move' | 'scale') => {
+  // Smooth rAF-batched dragging & 4-corner resizing of lasso selection (touch-locked so page NEVER scrolls!)
+  const onSelectionPointerDown = (
+    e: React.PointerEvent,
+    mode: 'move' | 'scale-br' | 'scale-bl' | 'scale-tr' | 'scale-tl'
+  ) => {
     e.stopPropagation();
+    e.preventDefault();
+    if (selDragRef.current) return;
     pushActiveHistorySnapshot();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    selDragRef.current = { mode, lastX: e.clientX, lastY: e.clientY };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture declined
+    }
+    setIsDraggingSel(true);
+    selDragRef.current = {
+      pointerId: e.pointerId,
+      mode,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      pendingDx: 0,
+      pendingDy: 0,
+      rafId: null,
+    };
   };
 
-  const onSelectionPointerMove = (e: React.PointerEvent) => {
-    if (!selDragRef.current || !selection.bounds) return;
-    e.stopPropagation();
-    const { dx, dy } = toPageDelta(
-      e.clientX - selDragRef.current.lastX,
-      e.clientY - selDragRef.current.lastY
-    );
-    selDragRef.current.lastX = e.clientX;
-    selDragRef.current.lastY = e.clientY;
-    if (selDragRef.current.mode === 'move') {
+  const flushSelectionDrag = () => {
+    const d = selDragRef.current;
+    if (!d) return;
+    d.rafId = null;
+    const dx = d.pendingDx;
+    const dy = d.pendingDy;
+    d.pendingDx = 0;
+    d.pendingDy = 0;
+    const b = useAppStore.getState().selection.bounds;
+    if (!b || (dx === 0 && dy === 0)) return;
+    if (d.mode === 'move') {
       moveSelectionBy(dx, dy);
+    } else if (d.mode === 'scale-br') {
+      scaleSelection(
+        Math.max(0.25, (b.width + dx) / Math.max(20, b.width)),
+        Math.max(0.25, (b.height + dy) / Math.max(20, b.height)),
+        b.x,
+        b.y
+      );
+    } else if (d.mode === 'scale-bl') {
+      scaleSelection(
+        Math.max(0.25, (b.width - dx) / Math.max(20, b.width)),
+        Math.max(0.25, (b.height + dy) / Math.max(20, b.height)),
+        b.x + b.width,
+        b.y
+      );
+    } else if (d.mode === 'scale-tr') {
+      scaleSelection(
+        Math.max(0.25, (b.width + dx) / Math.max(20, b.width)),
+        Math.max(0.25, (b.height - dy) / Math.max(20, b.height)),
+        b.x,
+        b.y + b.height
+      );
     } else {
-      const sx = (selection.bounds.width + dx) / Math.max(20, selection.bounds.width);
-      const sy = (selection.bounds.height + dy) / Math.max(20, selection.bounds.height);
-      scaleSelection(sx, sy);
+      scaleSelection(
+        Math.max(0.25, (b.width - dx) / Math.max(20, b.width)),
+        Math.max(0.25, (b.height - dy) / Math.max(20, b.height)),
+        b.x + b.width,
+        b.y + b.height
+      );
     }
   };
 
-  const onSelectionPointerUp = () => {
-    selDragRef.current = null;
+  const onSelectionPointerMove = (e: React.PointerEvent) => {
+    const d = selDragRef.current;
+    if (!d || d.pointerId !== e.pointerId || !selection.bounds) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const { dx, dy } = toPageDelta(e.clientX - d.lastX, e.clientY - d.lastY);
+    d.lastX = e.clientX;
+    d.lastY = e.clientY;
+    d.pendingDx += dx;
+    d.pendingDy += dy;
+    if (d.rafId === null) {
+      d.rafId = requestAnimationFrame(flushSelectionDrag);
+    }
   };
+
+  const onSelectionPointerUp = (e: React.PointerEvent) => {
+    const d = selDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (d.rafId !== null) {
+      cancelAnimationFrame(d.rafId);
+      d.rafId = null;
+    }
+    flushSelectionDrag();
+    selDragRef.current = null;
+    setIsDraggingSel(false);
+    requestAnimationFrame(updateSelAnchorRect);
+  };
+
+  /** Render just the selected objects clipped cleanly to selection.bounds (used by Take Screenshot & Save as Sticker!). */
+  const renderSelectionCanvas = async (transparent: boolean): Promise<HTMLCanvasElement | null> => {
+    const b = selection.bounds;
+    if (!b) return null;
+    const pad = 12;
+    const scaleOut = 2;
+    const w = Math.max(16, Math.round(b.width + pad * 2));
+    const h = Math.max(16, Math.round(b.height + pad * 2));
+    const canvas = document.createElement('canvas');
+    canvas.width = w * scaleOut;
+    canvas.height = h * scaleOut;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.scale(scaleOut, scaleOut);
+    if (!transparent) {
+      ctx.fillStyle = PAPER_THEMES[page.paperTheme]?.bg ?? '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.translate(-(b.x - pad), -(b.y - pad));
+
+    for (const s of page.strokes) {
+      if (selection.strokeIds.includes(s.id) && s.kind === 'highlighter') renderStroke(ctx, s);
+    }
+    for (const sh of page.shapes) {
+      if (selection.shapeIds.includes(sh.id)) renderShape(ctx, sh);
+    }
+    for (const s of page.strokes) {
+      if (selection.strokeIds.includes(s.id) && s.kind !== 'highlighter') renderStroke(ctx, s);
+    }
+    for (const im of page.images) {
+      if (!selection.imageIds.includes(im.id)) continue;
+      let src = im.dataUrl || '';
+      let objUrl = '';
+      if (!src) {
+        const blob = await storage.getBlob(im.assetKey);
+        if (blob) {
+          objUrl = URL.createObjectURL(blob);
+          src = objUrl;
+        }
+      }
+      if (src) {
+        const el = new Image();
+        el.src = src;
+        await new Promise((r) => { el.onload = r; el.onerror = r; });
+        ctx.save();
+        ctx.globalAlpha = im.opacity;
+        ctx.drawImage(el, im.x, im.y, im.width, im.height);
+        ctx.restore();
+      }
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    }
+    for (const t of page.texts) {
+      if (!selection.textIds.includes(t.id) || !t.text) continue;
+      ctx.save();
+      ctx.fillStyle = t.color;
+      ctx.font = `${t.italic ? 'italic ' : ''}${t.bold ? '700 ' : ''}${t.fontSize}px -apple-system, sans-serif`;
+      t.text.split('\n').forEach((line, idx) => {
+        ctx.fillText(line, t.x + 8, t.y + t.fontSize + 4 + idx * (t.fontSize * 1.3));
+      });
+      ctx.restore();
+    }
+    return canvas;
+  };
+
+  const handleTakeScreenshot = async () => {
+    const c = await renderSelectionCanvas(false);
+    if (!c) return;
+    c.toBlob(async (blob) => {
+      if (!blob) return;
+      let copied = false;
+      try {
+        if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          copied = true;
+        }
+      } catch {
+        // clipboard image write unsupported in some browsers; fall back to download
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${notebook.title.replace(/[^\w\-]+/g, '_')}_selection.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(copied ? 'Screenshot copied & downloaded' : 'Screenshot downloaded as PNG', 'success');
+    }, 'image/png');
+  };
+
+  const handleSaveSticker = async () => {
+    const c = await renderSelectionCanvas(true);
+    if (!c) return;
+    const dataUrl = c.toDataURL('image/png');
+    await addCustomSticker({
+      id: makeId('stk'),
+      name: `${notebook.title.slice(0, 14)} Clip`,
+      dataUrl,
+      width: Math.min(220, Math.round(c.width / 2)),
+      height: Math.min(220, Math.round(c.height / 2)),
+      createdAt: Date.now(),
+    });
+    toast('Saved to Stickers & Elements', 'success');
+  };
+
+  const handlePasteSystemClipboard = async () => {
+    if (!pasteMenu) return;
+    const { pageX, pageY } = pasteMenu;
+    setPasteMenu(null);
+    try {
+      if (navigator.clipboard?.read) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const assetKey = `img:${makeId('pic')}`;
+            await storage.saveBlob(assetKey, blob, imgType);
+            const dataUrl = await new Promise<string>((resolve) => {
+              const r = new FileReader();
+              r.onload = () => resolve(String(r.result));
+              r.readAsDataURL(blob);
+            });
+            addImage({
+              id: makeId('img'),
+              layerId: page.activeLayerId,
+              assetKey,
+              dataUrl: blob.size < 250_000 ? dataUrl : undefined,
+              x: Math.max(12, pageX - 100),
+              y: Math.max(12, pageY - 80),
+              width: 220,
+              height: 165,
+              rotation: 0,
+              opacity: 1,
+              createdAt: Date.now(),
+            });
+            toast('Pasted image from clipboard', 'success');
+            return;
+          }
+        }
+      }
+      const txt = await navigator.clipboard?.readText?.();
+      if (txt?.trim()) {
+        createAndFocusText(pageX, pageY, txt);
+        toast('Pasted text from clipboard', 'success');
+      } else {
+        toast('Clipboard is empty', 'info');
+      }
+    } catch {
+      toast('Browser blocked clipboard access — use Ctrl/Cmd+V', 'info');
+    }
+  };
+
+  const isSelectionGrouped = (() => {
+    if (!selection.bounds) return false;
+    const gids = new Set<string>();
+    let count = 0;
+    let grouped = 0;
+    const check = (gid?: string) => {
+      count++;
+      if (gid) {
+        grouped++;
+        gids.add(gid);
+      }
+    };
+    page.strokes.filter((x) => selection.strokeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    page.shapes.filter((x) => selection.shapeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    page.texts.filter((x) => selection.textIds.includes(x.id)).forEach((x) => check(x.groupId));
+    page.images.filter((x) => selection.imageIds.includes(x.id)).forEach((x) => check(x.groupId));
+    page.tapes.filter((x) => selection.tapeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    return count > 0 && grouped === count && gids.size === 1;
+  })();
 
   const visibleLayerMap = new Map(page.layers.map((l) => [l.id, l]));
   const canClickLinks =
@@ -1216,20 +1660,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Layer 2: Committed vector ink & shapes */}
       <canvas ref={inkCanvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
 
+      {/* Subtle Text Mode Hint Pill so the user knows tapping starts typing immediately */}
+      {isActivePage && tools.activeTool === 'text' && !editingTextId && (
+        <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-studio-accent/90 text-white text-xs font-semibold shadow-popover">
+          Tap anywhere on the page to start typing
+        </div>
+      )}
+
       {/* Layer 3: Live Drawing Surface (Apple Pencil draws; 1-finger scrolls natively & 2-finger pinches zoom in Pencil-Only mode!) */}
       <canvas
         ref={liveCanvasRef}
         style={{
-          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y' : 'none',
+          touchAction: tools.pencilOnlyMode && tools.activeTool !== 'text' ? 'pan-x pan-y' : tools.activeTool === 'pan' ? 'pan-x pan-y' : 'none',
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => handlePointerUp(e, false)}
         onPointerLeave={() => {
+          cancelLongPress();
           if (tools.activeTool === 'eraser') updateEraserCursor(null);
         }}
         onPointerCancel={(e) => {
           handlePointerUp(e, true);
+        }}
+        onContextMenu={(e) => {
+          if (tools.activeTool === 'lasso' || tools.activeTool === 'pan' || tools.activeTool === 'text') {
+            e.preventDefault();
+            const pt = toPagePoint(e.clientX, e.clientY);
+            setPasteMenu({ clientX: e.clientX, clientY: e.clientY, pageX: pt.x, pageY: pt.y });
+          }
         }}
         className={`absolute inset-0 w-full h-full z-10 ink-surface ${
           tools.activeTool === 'pan'
@@ -1405,19 +1864,31 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             >
               {editing ? (
                 <textarea
+                  ref={(el) => {
+                    if (el) textareaRefs.current.set(t.id, el);
+                    else textareaRefs.current.delete(t.id);
+                  }}
                   autoFocus
                   value={t.text}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
                   onChange={(e) => updateText(t.id, { text: e.target.value })}
-                  onBlur={() => setEditingTextId(null)}
+                  onBlur={() => {
+                    setEditingTextId(null);
+                    if (!t.text.trim()) {
+                      deleteText(t.id);
+                    }
+                  }}
                   style={{
                     color: t.color,
                     fontSize: `${t.fontSize}px`,
                     fontWeight: t.bold ? 700 : 400,
                     fontStyle: t.italic ? 'italic' : 'normal',
                     textAlign: t.align,
+                    caretColor: '#2F5AF0',
                   }}
                   className="w-full h-full min-h-[36px] bg-transparent outline-none resize leading-snug"
-                  placeholder="Type your note…"
+                  placeholder="Start typing…"
                 />
               ) : (
                 <div
@@ -1517,79 +1988,117 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       )}
 
-      {/* Lasso Selection Bounding Box & Floating Context Bar */}
+      {/* Lasso Selection Bounding Box (touch-action locked so dragging moves smoothly with ZERO page scroll!) */}
       {isActivePage && selection.bounds && (
         <div
+          ref={selectionBoxRef}
           style={{
             left: `${selection.bounds.x}px`,
             top: `${selection.bounds.y}px`,
             width: `${selection.bounds.width}px`,
             height: `${selection.bounds.height}px`,
+            touchAction: 'none',
           }}
           onPointerDown={(e) => onSelectionPointerDown(e, 'move')}
           onPointerMove={onSelectionPointerMove}
           onPointerUp={onSelectionPointerUp}
-          className="absolute z-30 border-2 border-dashed border-studio-accent bg-studio-accent/5 rounded-lg cursor-move ink-surface"
+          onPointerCancel={onSelectionPointerUp}
+          className={`absolute z-30 border-2 border-dashed rounded-xl cursor-move ink-surface transition-colors ${
+            resizeMode
+              ? 'border-blue-500 bg-studio-accent/8'
+              : isDraggingSel
+                ? 'border-studio-accent bg-studio-accent/10 shadow-md'
+                : 'border-studio-accent bg-studio-accent/5'
+          }`}
         >
-          {/* Floating Action Bar */}
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute -top-11 left-0 flex items-center gap-1 px-2 py-1 rounded-xl bg-ink text-white shadow-popover text-xs whitespace-nowrap"
-          >
-            {['#181B22', '#2F5AF0', '#DC2626', '#059669', '#D97706'].map((c) => (
-              <button
-                key={c}
-                onClick={() => recolorSelection(c)}
-                className="w-4 h-4 rounded-full border border-white/40"
-                style={{ backgroundColor: c }}
-                title="Recolor selection"
+          {/* Resize Corner Handles (all 4 shown in Resize mode; bottom-right always handy) */}
+          {resizeMode && (
+            <>
+              <div
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => onSelectionPointerDown(e, 'scale-tl')}
+                onPointerMove={onSelectionPointerMove}
+                onPointerUp={onSelectionPointerUp}
+                className="absolute -top-2.5 -left-2.5 w-6 h-6 rounded-full bg-white border-[3px] border-studio-accent shadow cursor-nwse-resize"
               />
-            ))}
-            <span className="w-px h-4 bg-white/20 mx-0.5" />
-            <button onClick={duplicateSelection} className="p-1 hover:bg-white/15 rounded" title="Duplicate">
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-            <div className="relative">
-              <button
-                onClick={() => setMoveLayerMenu((v) => !v)}
-                className="p-1 hover:bg-white/15 rounded"
-                title="Move to layer"
-              >
-                <Layers className="w-3.5 h-3.5" />
-              </button>
-              {moveLayerMenu && (
-                <div className="absolute left-0 top-7 w-36 bg-white dark:bg-studio-elevated text-ink dark:text-white rounded-xl shadow-popover border border-black/10 py-1 z-40">
-                  {page.layers.map((l) => (
-                    <button
-                      key={l.id}
-                      onClick={() => {
-                        moveSelectionToLayer(l.id);
-                        setMoveLayerMenu(false);
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10"
-                    >
-                      {l.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <button onClick={deleteSelection} className="p-1 hover:bg-rose-500 rounded text-rose-300 hover:text-white" title="Delete">
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-            <button onClick={clearSelection} className="p-1 hover:bg-white/15 rounded" title="Deselect">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Resize Handle */}
+              <div
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => onSelectionPointerDown(e, 'scale-tr')}
+                onPointerMove={onSelectionPointerMove}
+                onPointerUp={onSelectionPointerUp}
+                className="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-white border-[3px] border-studio-accent shadow cursor-nesw-resize"
+              />
+              <div
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => onSelectionPointerDown(e, 'scale-bl')}
+                onPointerMove={onSelectionPointerMove}
+                onPointerUp={onSelectionPointerUp}
+                className="absolute -bottom-2.5 -left-2.5 w-6 h-6 rounded-full bg-white border-[3px] border-studio-accent shadow cursor-nesw-resize"
+              />
+            </>
+          )}
           <div
-            onPointerDown={(e) => onSelectionPointerDown(e, 'scale')}
+            style={{ touchAction: 'none' }}
+            onPointerDown={(e) => onSelectionPointerDown(e, 'scale-br')}
             onPointerMove={onSelectionPointerMove}
             onPointerUp={onSelectionPointerUp}
-            className="absolute -bottom-2 -right-2 w-5 h-5 rounded-full bg-studio-accent border-2 border-white shadow cursor-nwse-resize"
+            className={`absolute -bottom-2.5 -right-2.5 rounded-full shadow cursor-nwse-resize ${
+              resizeMode
+                ? 'w-6 h-6 bg-white border-[3px] border-studio-accent'
+                : 'w-5 h-5 bg-studio-accent border-2 border-white'
+            }`}
           />
         </div>
+      )}
+
+      {/* Dark Frosted Selection Context Menu (matching user's reference figure!) */}
+      {isActivePage && selection.bounds && (
+        <SelectionContextMenu
+          anchorRect={selAnchorRect}
+          hidden={isDraggingSel}
+          layers={page.layers}
+          activeLayerId={page.activeLayerId}
+          isGrouped={isSelectionGrouped}
+          resizeMode={resizeMode}
+          onCut={cutSelection}
+          onCopy={copySelection}
+          onDuplicate={duplicateSelection}
+          onDelete={deleteSelection}
+          onToggleResize={() => setResizeMode((v) => !v)}
+          onApplyStyle={(patch) => updateSelectionStyle(patch)}
+          onTakeScreenshot={() => void handleTakeScreenshot()}
+          onSaveSticker={() => void handleSaveSticker()}
+          onMoveToLayer={(layerId) => moveSelectionToLayer(layerId)}
+          onToggleGroup={groupSelection}
+          onBringToFront={bringSelectionToFront}
+          onSendToBack={sendSelectionToBack}
+        />
+      )}
+
+      {/* Long-Press Paste Context Menu */}
+      {isActivePage && (
+        <PasteContextMenu
+          menu={pasteMenu}
+          hasClipboard={Boolean(selectionClipboard)}
+          onPaste={() => {
+            if (!pasteMenu) return;
+            const { pageX, pageY } = pasteMenu;
+            setPasteMenu(null);
+            void pasteClipboardAt(pageX, pageY);
+          }}
+          onPasteSystem={() => void handlePasteSystemClipboard()}
+          onAddText={() => {
+            if (!pasteMenu) return;
+            const { pageX, pageY } = pasteMenu;
+            setPasteMenu(null);
+            createAndFocusText(pageX, pageY);
+          }}
+          onSelectAll={() => {
+            setPasteMenu(null);
+            selectAllOnActiveLayer();
+          }}
+          onClose={() => setPasteMenu(null)}
+        />
       )}
 
       {/* Digital Rotatable Ruler */}

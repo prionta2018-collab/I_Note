@@ -106,6 +106,7 @@ export interface Stroke {
     recordingId: string;
     offsetMs: number;
   };
+  groupId?: string;
   createdAt: number;
 }
 
@@ -122,6 +123,7 @@ export interface ShapeObject {
   strokeWidth: number;
   dashed: boolean;
   opacity: number;
+  groupId?: string;
   createdAt: number;
 }
 
@@ -142,6 +144,7 @@ export interface TextObject {
   italic: boolean;
   underline: boolean;
   align: 'left' | 'center' | 'right';
+  groupId?: string;
   createdAt: number;
 }
 
@@ -159,6 +162,7 @@ export interface ImageObject {
   height: number;
   rotation: number;
   opacity: number;
+  groupId?: string;
   createdAt: number;
 }
 
@@ -174,6 +178,7 @@ export interface TapeObject {
   label?: string;
   /** Ephemeral or saved reveal state for active recall */
   revealed: boolean;
+  groupId?: string;
   createdAt: number;
 }
 
@@ -396,6 +401,15 @@ export interface SelectionState {
   imageIds: string[];
   tapeIds: string[];
   bounds: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface SelectionClipboard {
+  strokes: Stroke[];
+  shapes: ShapeObject[];
+  texts: TextObject[];
+  images: ImageObject[];
+  tapes: TapeObject[];
+  bounds: { x: number; y: number; width: number; height: number };
 }
 
 export interface ZoomBoxState {

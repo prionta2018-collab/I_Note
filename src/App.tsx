@@ -21,6 +21,10 @@ export const App: React.FC = () => {
     redo,
     updateTools,
     selection,
+    selectionClipboard,
+    copySelection,
+    cutSelection,
+    pasteClipboardAt,
     deleteSelection,
     clearSelection,
     activeModal,
@@ -57,6 +61,23 @@ export const App: React.FC = () => {
         else undo();
         return;
       }
+      if (view === 'editor' && mod && e.key.toLowerCase() === 'c' && selection.bounds) {
+        e.preventDefault();
+        copySelection();
+        return;
+      }
+      if (view === 'editor' && mod && e.key.toLowerCase() === 'x' && selection.bounds) {
+        e.preventDefault();
+        cutSelection();
+        return;
+      }
+      if (view === 'editor' && mod && e.key.toLowerCase() === 'v' && selectionClipboard) {
+        e.preventDefault();
+        const cx = selection.bounds ? selection.bounds.x + selection.bounds.width / 2 + 28 : 340;
+        const cy = selection.bounds ? selection.bounds.y + selection.bounds.height / 2 + 28 : 320;
+        void pasteClipboardAt(cx, cy);
+        return;
+      }
       if (e.key === 'Escape') {
         if (activeModal) {
           setModal(null);
@@ -83,7 +104,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, undo, redo, updateTools, activeModal, setModal, selection.bounds, clearSelection, deleteSelection]);
+  }, [view, undo, redo, updateTools, activeModal, setModal, selection.bounds, selectionClipboard, copySelection, cutSelection, pasteClipboardAt, clearSelection, deleteSelection]);
 
   if (!hydrated) {
     return (

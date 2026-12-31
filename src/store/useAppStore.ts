@@ -18,6 +18,7 @@ import type {
   PaperTemplate,
   PaperTheme,
   RulerState,
+  SelectionClipboard,
   SelectionState,
   ShapeObject,
   Stroke,
@@ -336,6 +337,7 @@ interface AppState {
   tools: ToolSettings;
   settings: AppSettings;
   selection: SelectionState;
+  selectionClipboard: SelectionClipboard | null;
   zoomBox: ZoomBoxState;
   ruler: RulerState;
   recording: {
@@ -432,17 +434,26 @@ interface AppState {
   addShape: (shape: ShapeObject) => void;
   addText: (text: TextObject) => void;
   updateText: (id: string, patch: Partial<TextObject>) => void;
+  deleteText: (id: string) => void;
   addImage: (img: ImageObject) => void;
   updateImage: (id: string, patch: Partial<ImageObject>) => void;
   addTape: (tape: TapeObject) => void;
   toggleTapeReveal: (id: string) => void;
   setAllTapesRevealed: (revealed: boolean) => void;
   deleteSelection: () => void;
+  copySelection: () => void;
+  cutSelection: () => void;
+  pasteClipboardAt: (centerX: number, centerY: number) => Promise<void>;
   recolorSelection: (color: string) => void;
+  updateSelectionStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }) => void;
   duplicateSelection: () => void;
+  groupSelection: () => void;
+  bringSelectionToFront: () => void;
+  sendSelectionToBack: () => void;
+  selectAllOnActiveLayer: () => void;
   moveSelectionToLayer: (layerId: string) => void;
   moveSelectionBy: (dx: number, dy: number) => void;
-  scaleSelection: (scaleX: number, scaleY: number) => void;
+  scaleSelection: (scaleX: number, scaleY: number, anchorX?: number, anchorY?: number) => void;
   undo: () => void;
   redo: () => void;
   canUndo: () => boolean;
@@ -491,6 +502,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   tools: DEFAULT_TOOLS,
   settings: DEFAULT_SETTINGS,
   selection: EMPTY_SELECTION,
+  selectionClipboard: null,
   zoomBox: { x: 80, y: 180, width: 320, height: 112 },
   ruler: { x: 410, y: 420, angleDeg: 0, length: 480 },
   recording: { active: false, paused: false, recordingId: null, startedAt: 0, elapsedMs: 0 },
@@ -1212,6 +1224,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       p.texts = p.texts.map((t) => (t.id === id ? { ...t, ...patch } : t));
     }, false);
   },
+  deleteText: (id) => {
+    get().mutateActivePage((p) => {
+      p.texts = p.texts.filter((t) => t.id !== id);
+    }, false);
+  },
   addImage: (img) => get().mutateActivePage((p) => { p.images.push(img); }),
   updateImage: (id, patch) => {
     get().mutateActivePage((p) => {
@@ -1242,6 +1259,156 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ selection: EMPTY_SELECTION });
   },
 
+  copySelection: () => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    const pg = nb?.pages.find((p) => p.id === get().activePageId);
+    if (!pg) return;
+    const strokes = structuredClone(pg.strokes.filter((x) => sel.strokeIds.includes(x.id)));
+    const shapes = structuredClone(pg.shapes.filter((x) => sel.shapeIds.includes(x.id)));
+    const texts = structuredClone(pg.texts.filter((x) => sel.textIds.includes(x.id)));
+    const images = structuredClone(pg.images.filter((x) => sel.imageIds.includes(x.id)));
+    const tapes = structuredClone(pg.tapes.filter((x) => sel.tapeIds.includes(x.id)));
+    const count = strokes.length + shapes.length + texts.length + images.length + tapes.length;
+    if (count === 0) return;
+    set({
+      selectionClipboard: {
+        strokes,
+        shapes,
+        texts,
+        images,
+        tapes,
+        bounds: { ...sel.bounds },
+      },
+    });
+    // Mirror plain text to system clipboard if copying text boxes
+    if (texts.length > 0 && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(texts.map((t) => t.text).filter(Boolean).join('\n')).catch(() => {});
+    }
+    get().toast(`Copied ${count} item${count === 1 ? '' : 's'} — long-press to paste`, 'success');
+  },
+
+  cutSelection: () => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    get().copySelection();
+    get().deleteSelection();
+    get().toast('Cut selection — long-press to paste', 'info');
+  },
+
+  pasteClipboardAt: async (centerX, centerY) => {
+    const clip = get().selectionClipboard;
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    const pg = nb?.pages.find((p) => p.id === get().activePageId);
+    if (!clip || !pg) return;
+
+    const oldCx = clip.bounds.x + clip.bounds.width / 2;
+    const oldCy = clip.bounds.y + clip.bounds.height / 2;
+    const dx = centerX - oldCx;
+    const dy = centerY - oldCy;
+    const layerId = pg.activeLayerId;
+    const groupIdMap = new Map<string, string>();
+    const mapGroup = (gid?: string) => {
+      if (!gid) return undefined;
+      if (!groupIdMap.has(gid)) groupIdMap.set(gid, makeId('grp'));
+      return groupIdMap.get(gid);
+    };
+
+    // Clone non-inline image blobs so pasted images remain independent
+    const clonedImages: ImageObject[] = [];
+    for (const rawIm of clip.images) {
+      const im = structuredClone(rawIm);
+      im.id = makeId('img');
+      im.layerId = layerId;
+      im.driveFileId = undefined;
+      im.groupId = mapGroup(im.groupId);
+      im.x += dx;
+      im.y += dy;
+      if (!im.dataUrl && im.assetKey.startsWith('img:')) {
+        const blob = await storage.getBlob(im.assetKey);
+        if (blob) {
+          const newKey = `img:${makeId('pic')}`;
+          await storage.saveBlob(newKey, blob, blob.type);
+          im.assetKey = newKey;
+        }
+      }
+      clonedImages.push(im);
+    }
+
+    const nextSel: SelectionState = {
+      strokeIds: [],
+      shapeIds: [],
+      textIds: [],
+      imageIds: clonedImages.map((i) => i.id),
+      tapeIds: [],
+      bounds: {
+        x: clip.bounds.x + dx,
+        y: clip.bounds.y + dy,
+        width: clip.bounds.width,
+        height: clip.bounds.height,
+      },
+    };
+
+    get().mutateActivePage((p) => {
+      for (const s of clip.strokes) {
+        const id = makeId('str');
+        p.strokes.push({
+          ...structuredClone(s),
+          id,
+          layerId,
+          groupId: mapGroup(s.groupId),
+          points: s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy })),
+        });
+        nextSel.strokeIds.push(id);
+      }
+      for (const sh of clip.shapes) {
+        const id = makeId('shp');
+        p.shapes.push({
+          ...structuredClone(sh),
+          id,
+          layerId,
+          groupId: mapGroup(sh.groupId),
+          x1: sh.x1 + dx,
+          y1: sh.y1 + dy,
+          x2: sh.x2 + dx,
+          y2: sh.y2 + dy,
+        });
+        nextSel.shapeIds.push(id);
+      }
+      for (const tx of clip.texts) {
+        const id = makeId('txt');
+        p.texts.push({
+          ...structuredClone(tx),
+          id,
+          layerId,
+          groupId: mapGroup(tx.groupId),
+          x: tx.x + dx,
+          y: tx.y + dy,
+        });
+        nextSel.textIds.push(id);
+      }
+      for (const im of clonedImages) {
+        p.images.push(im);
+      }
+      for (const tp of clip.tapes) {
+        const id = makeId('tap');
+        p.tapes.push({
+          ...structuredClone(tp),
+          id,
+          layerId,
+          groupId: mapGroup(tp.groupId),
+          x: tp.x + dx,
+          y: tp.y + dy,
+        });
+        nextSel.tapeIds.push(id);
+      }
+    });
+
+    set({ selection: nextSel });
+    get().toast('Pasted', 'success');
+  },
+
   recolorSelection: (color) => {
     const sel = get().selection;
     get().mutateActivePage((p) => {
@@ -1251,38 +1418,213 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  updateSelectionStyle: (patch) => {
+    const sel = get().selection;
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => {
+        if (!sel.strokeIds.includes(s.id)) return;
+        if (patch.color !== undefined) s.color = patch.color;
+        if (patch.size !== undefined) s.size = Math.max(1, patch.size);
+        if (patch.opacity !== undefined) s.opacity = Math.max(0.1, Math.min(1, patch.opacity));
+      });
+      p.shapes.forEach((sh) => {
+        if (!sel.shapeIds.includes(sh.id)) return;
+        if (patch.color !== undefined) sh.color = patch.color;
+        if (patch.size !== undefined) sh.strokeWidth = Math.max(1, patch.size);
+        if (patch.opacity !== undefined) sh.opacity = Math.max(0.1, Math.min(1, patch.opacity));
+        if (patch.dashed !== undefined) sh.dashed = patch.dashed;
+      });
+      p.texts.forEach((t) => {
+        if (!sel.textIds.includes(t.id)) return;
+        if (patch.color !== undefined) t.color = patch.color;
+        if (patch.size !== undefined) t.fontSize = Math.max(10, Math.min(72, Math.round(patch.size * 4.5)));
+      });
+    });
+  },
+
   duplicateSelection: () => {
     const sel = get().selection;
     const offset = 22;
+    const groupIdMap = new Map<string, string>();
+    const mapGroup = (gid?: string) => {
+      if (!gid) return undefined;
+      if (!groupIdMap.has(gid)) groupIdMap.set(gid, makeId('grp'));
+      return groupIdMap.get(gid);
+    };
     const nextSel: SelectionState = { strokeIds: [], shapeIds: [], textIds: [], imageIds: [], tapeIds: [], bounds: sel.bounds ? { ...sel.bounds, x: sel.bounds.x + offset, y: sel.bounds.y + offset } : null };
     get().mutateActivePage((p) => {
       for (const s of p.strokes.filter((x) => sel.strokeIds.includes(x.id))) {
         const id = makeId('str');
-        p.strokes.push({ ...structuredClone(s), id, points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })) });
+        p.strokes.push({ ...structuredClone(s), id, groupId: mapGroup(s.groupId), points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })) });
         nextSel.strokeIds.push(id);
       }
       for (const sh of p.shapes.filter((x) => sel.shapeIds.includes(x.id))) {
         const id = makeId('shp');
-        p.shapes.push({ ...structuredClone(sh), id, x1: sh.x1 + offset, y1: sh.y1 + offset, x2: sh.x2 + offset, y2: sh.y2 + offset });
+        p.shapes.push({ ...structuredClone(sh), id, groupId: mapGroup(sh.groupId), x1: sh.x1 + offset, y1: sh.y1 + offset, x2: sh.x2 + offset, y2: sh.y2 + offset });
         nextSel.shapeIds.push(id);
       }
       for (const tx of p.texts.filter((x) => sel.textIds.includes(x.id))) {
         const id = makeId('txt');
-        p.texts.push({ ...structuredClone(tx), id, x: tx.x + offset, y: tx.y + offset });
+        p.texts.push({ ...structuredClone(tx), id, groupId: mapGroup(tx.groupId), x: tx.x + offset, y: tx.y + offset });
         nextSel.textIds.push(id);
       }
       for (const im of p.images.filter((x) => sel.imageIds.includes(x.id))) {
         const id = makeId('img');
-        p.images.push({ ...structuredClone(im), id, x: im.x + offset, y: im.y + offset });
+        p.images.push({ ...structuredClone(im), id, groupId: mapGroup(im.groupId), x: im.x + offset, y: im.y + offset });
         nextSel.imageIds.push(id);
       }
       for (const tp of p.tapes.filter((x) => sel.tapeIds.includes(x.id))) {
         const id = makeId('tap');
-        p.tapes.push({ ...structuredClone(tp), id, x: tp.x + offset, y: tp.y + offset });
+        p.tapes.push({ ...structuredClone(tp), id, groupId: mapGroup(tp.groupId), x: tp.x + offset, y: tp.y + offset });
         nextSel.tapeIds.push(id);
       }
     });
     set({ selection: nextSel });
+    get().toast('Duplicated selection', 'success');
+  },
+
+  groupSelection: () => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    const pg = nb?.pages.find((p) => p.id === get().activePageId);
+    if (!pg) return;
+    const groupIds = new Set<string>();
+    let total = 0;
+    let grouped = 0;
+    const check = (gid?: string) => {
+      total++;
+      if (gid) {
+        grouped++;
+        groupIds.add(gid);
+      }
+    };
+    pg.strokes.filter((x) => sel.strokeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    pg.shapes.filter((x) => sel.shapeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    pg.texts.filter((x) => sel.textIds.includes(x.id)).forEach((x) => check(x.groupId));
+    pg.images.filter((x) => sel.imageIds.includes(x.id)).forEach((x) => check(x.groupId));
+    pg.tapes.filter((x) => sel.tapeIds.includes(x.id)).forEach((x) => check(x.groupId));
+    if (total === 0) return;
+
+    const shouldUngroup = total > 0 && grouped === total && groupIds.size === 1;
+    const newGroupId = shouldUngroup ? undefined : makeId('grp');
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((x) => { if (sel.strokeIds.includes(x.id)) x.groupId = newGroupId; });
+      p.shapes.forEach((x) => { if (sel.shapeIds.includes(x.id)) x.groupId = newGroupId; });
+      p.texts.forEach((x) => { if (sel.textIds.includes(x.id)) x.groupId = newGroupId; });
+      p.images.forEach((x) => { if (sel.imageIds.includes(x.id)) x.groupId = newGroupId; });
+      p.tapes.forEach((x) => { if (sel.tapeIds.includes(x.id)) x.groupId = newGroupId; });
+    });
+    get().toast(shouldUngroup ? 'Ungrouped selection' : 'Grouped selection', 'success');
+  },
+
+  bringSelectionToFront: () => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    get().mutateActivePage((p) => {
+      const sKeep = p.strokes.filter((x) => !sel.strokeIds.includes(x.id));
+      const sMove = p.strokes.filter((x) => sel.strokeIds.includes(x.id));
+      p.strokes = [...sKeep, ...sMove];
+      const shKeep = p.shapes.filter((x) => !sel.shapeIds.includes(x.id));
+      const shMove = p.shapes.filter((x) => sel.shapeIds.includes(x.id));
+      p.shapes = [...shKeep, ...shMove];
+      const tKeep = p.texts.filter((x) => !sel.textIds.includes(x.id));
+      const tMove = p.texts.filter((x) => sel.textIds.includes(x.id));
+      p.texts = [...tKeep, ...tMove];
+      const iKeep = p.images.filter((x) => !sel.imageIds.includes(x.id));
+      const iMove = p.images.filter((x) => sel.imageIds.includes(x.id));
+      p.images = [...iKeep, ...iMove];
+      const tpKeep = p.tapes.filter((x) => !sel.tapeIds.includes(x.id));
+      const tpMove = p.tapes.filter((x) => sel.tapeIds.includes(x.id));
+      p.tapes = [...tpKeep, ...tpMove];
+    });
+    get().toast('Brought to front', 'info');
+  },
+
+  sendSelectionToBack: () => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    get().mutateActivePage((p) => {
+      const sKeep = p.strokes.filter((x) => !sel.strokeIds.includes(x.id));
+      const sMove = p.strokes.filter((x) => sel.strokeIds.includes(x.id));
+      p.strokes = [...sMove, ...sKeep];
+      const shKeep = p.shapes.filter((x) => !sel.shapeIds.includes(x.id));
+      const shMove = p.shapes.filter((x) => sel.shapeIds.includes(x.id));
+      p.shapes = [...shMove, ...shKeep];
+      const tKeep = p.texts.filter((x) => !sel.textIds.includes(x.id));
+      const tMove = p.texts.filter((x) => sel.textIds.includes(x.id));
+      p.texts = [...tMove, ...tKeep];
+      const iKeep = p.images.filter((x) => !sel.imageIds.includes(x.id));
+      const iMove = p.images.filter((x) => sel.imageIds.includes(x.id));
+      p.images = [...iMove, ...iKeep];
+      const tpKeep = p.tapes.filter((x) => !sel.tapeIds.includes(x.id));
+      const tpMove = p.tapes.filter((x) => sel.tapeIds.includes(x.id));
+      p.tapes = [...tpMove, ...tpKeep];
+    });
+    get().toast('Sent to back', 'info');
+  },
+
+  selectAllOnActiveLayer: () => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    const pg = nb?.pages.find((p) => p.id === get().activePageId);
+    if (!pg) return;
+    const lid = pg.activeLayerId;
+    const layer = pg.layers.find((l) => l.id === lid);
+    if (!layer || !layer.visible || layer.locked) return;
+
+    const strokeIds: string[] = [];
+    const shapeIds: string[] = [];
+    const textIds: string[] = [];
+    const imageIds: string[] = [];
+    const tapeIds: string[] = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const expand = (x1: number, y1: number, x2: number, y2: number) => {
+      minX = Math.min(minX, x1);
+      minY = Math.min(minY, y1);
+      maxX = Math.max(maxX, x2);
+      maxY = Math.max(maxY, y2);
+    };
+
+    for (const s of pg.strokes) {
+      if (s.layerId !== lid) continue;
+      strokeIds.push(s.id);
+      for (const pt of s.points) expand(pt.x - s.size, pt.y - s.size, pt.x + s.size, pt.y + s.size);
+    }
+    for (const sh of pg.shapes) {
+      if (sh.layerId !== lid) continue;
+      shapeIds.push(sh.id);
+      expand(Math.min(sh.x1, sh.x2), Math.min(sh.y1, sh.y2), Math.max(sh.x1, sh.x2), Math.max(sh.y1, sh.y2));
+    }
+    for (const t of pg.texts) {
+      if (t.layerId !== lid) continue;
+      textIds.push(t.id);
+      expand(t.x, t.y, t.x + t.width, t.y + t.height);
+    }
+    for (const im of pg.images) {
+      if (im.layerId !== lid) continue;
+      imageIds.push(im.id);
+      expand(im.x, im.y, im.x + im.width, im.y + im.height);
+    }
+    for (const tp of pg.tapes) {
+      if (tp.layerId !== lid) continue;
+      tapeIds.push(tp.id);
+      expand(tp.x, tp.y, tp.x + tp.width, tp.y + tp.height);
+    }
+
+    if (strokeIds.length + shapeIds.length + textIds.length + imageIds.length + tapeIds.length === 0) {
+      get().toast('Nothing on the active layer to select', 'info');
+      return;
+    }
+    set({
+      selection: {
+        strokeIds,
+        shapeIds,
+        textIds,
+        imageIds,
+        tapeIds,
+        bounds: { x: minX - 8, y: minY - 8, width: maxX - minX + 16, height: maxY - minY + 16 },
+      },
+    });
   },
 
   moveSelectionToLayer: (layerId) => {
@@ -1321,10 +1663,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  scaleSelection: (scaleX, scaleY) => {
+  scaleSelection: (scaleX, scaleY, anchorX, anchorY) => {
     const sel = get().selection;
     if (!sel.bounds) return;
-    const { x: ox, y: oy, width: bw, height: bh } = sel.bounds;
+    const ox = anchorX ?? sel.bounds.x;
+    const oy = anchorY ?? sel.bounds.y;
+    const { x: bx, y: by, width: bw, height: bh } = sel.bounds;
+    const nextW = Math.max(18, bw * scaleX);
+    const nextH = Math.max(18, bh * scaleY);
+    const nextX = ox + (bx - ox) * scaleX;
+    const nextY = oy + (by - oy) * scaleY;
     get().mutateActivePage((p) => {
       p.strokes.forEach((s) => {
         if (!sel.strokeIds.includes(s.id)) return;
@@ -1364,7 +1712,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selection: {
         ...sel,
-        bounds: { x: ox, y: oy, width: Math.max(18, bw * scaleX), height: Math.max(18, bh * scaleY) },
+        bounds: { x: nextX, y: nextY, width: nextW, height: nextH },
       },
     });
   },
