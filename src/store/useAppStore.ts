@@ -1,0 +1,1417 @@
+import { create } from 'zustand';
+import type {
+  AppSettings,
+  AudioRecording,
+  Bookmark,
+  CloudUser,
+  CoverStyle,
+  CustomSticker,
+  DocumentType,
+  Folder,
+  ImageObject,
+  InspectorTab,
+  Layer,
+  LibraryFilter,
+  Notebook,
+  NotebookPage,
+  PageSizePreset,
+  PaperTemplate,
+  PaperTheme,
+  RulerState,
+  SelectionState,
+  ShapeObject,
+  Stroke,
+  StudySet,
+  SyncConflict,
+  SyncStatus,
+  TapeObject,
+  TextObject,
+  ToolSettings,
+  ZoomBoxState,
+} from '../types';
+import { makeId } from '../lib/id';
+import { PAGE_SIZES } from '../lib/templates';
+import { storage } from '../lib/storage';
+import { createSeedData } from '../lib/seedData';
+import {
+  clearAccessToken,
+  getCachedAccessToken,
+  listenToFirebaseAuth,
+  resolveFirebaseConfig,
+  signInWithFirebaseGoogle,
+  signOutFirebase,
+} from '../lib/firebase';
+import {
+  downloadNotebookFromDrive,
+  ensureDriveFolders,
+  fetchManifestFromDrive,
+  listDriveNotebooks,
+  signInWithStandaloneGoogleDrive,
+  trashDriveFile,
+  uploadManifestToDrive,
+  uploadNotebookToDrive,
+  type DriveManifest,
+} from '../lib/googleDrive';
+
+const DEFAULT_TOOLS: ToolSettings = {
+  activeTool: 'pen',
+  penKind: 'fountain',
+  penColor: '#181B22',
+  penSize: 3.5,
+  penOpacity: 1,
+  penSmoothing: 0.45,
+  penColorPresets: ['#181B22', '#2F5AF0', '#DC2626', '#059669', '#7C3AED'],
+  penSizePresets: [2, 3.5, 6],
+  highlighterColor: '#FDE047',
+  highlighterSize: 18,
+  highlighterOpacity: 0.42,
+  highlighterStraightLine: false,
+  highlighterColorPresets: ['#FDE047', '#86EFAC', '#93C5FD', '#FDA4AF', '#DDD6FE'],
+  eraserMode: 'stroke',
+  eraserSize: 18,
+  shapeKind: 'rounded-rect',
+  shapeColor: '#2F5AF0',
+  shapeFillColor: null,
+  shapeWidth: 2.5,
+  shapeDashed: false,
+  tapeStyle: 'striped-indigo',
+  tapeHeight: 34,
+  laserMode: 'trail',
+  laserColor: '#EF4444',
+  holdToSnap: true,
+  pencilOnlyMode: false,
+  pencilInputMode: 'auto',
+  textColor: '#181B22',
+  textFontFamily: 'sans',
+  textFontSize: 18,
+};
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'system',
+  toolbarDock: 'top',
+  autoSaveDrive: true,
+  showZoomWindow: false,
+  zoomWindowScale: 2.4,
+  zoomAutoAdvance: true,
+  showRuler: false,
+  showStatusPill: true,
+  showGridView: true,
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.0-flash',
+};
+
+const EMPTY_SELECTION: SelectionState = {
+  strokeIds: [],
+  shapeIds: [],
+  textIds: [],
+  imageIds: [],
+  tapeIds: [],
+  bounds: null,
+};
+
+interface ToastMessage {
+  id: string;
+  text: string;
+  kind: 'info' | 'success' | 'error';
+}
+
+interface HistoryStacks {
+  past: NotebookPage[][];
+  future: NotebookPage[][];
+}
+
+const historyMap = new Map<string, HistoryStacks>();
+const MAX_HISTORY = 45;
+const driveSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function pushHistory(nb: Notebook) {
+  const stack = historyMap.get(nb.id) ?? { past: [], future: [] };
+  stack.past.push(structuredClone(nb.pages));
+  if (stack.past.length > MAX_HISTORY) stack.past.shift();
+  stack.future = [];
+  historyMap.set(nb.id, stack);
+}
+
+export function createBlankPage(
+  size: PageSizePreset,
+  template: PaperTemplate,
+  paperTheme: PaperTheme,
+  overrides?: Partial<NotebookPage>
+): NotebookPage {
+  const dim = PAGE_SIZES[size] ?? PAGE_SIZES.ipad;
+  const layerId = makeId('lyr');
+  return {
+    id: makeId('pg'),
+    width: overrides?.width ?? dim.width,
+    height: overrides?.height ?? dim.height,
+    rotation: 0,
+    template,
+    paperTheme,
+    layers: [{ id: layerId, name: 'Notes', visible: true, locked: false, opacity: 1, includeInExport: true }],
+    activeLayerId: layerId,
+    strokes: [],
+    shapes: [],
+    texts: [],
+    images: [],
+    tapes: [],
+    ...overrides,
+  };
+}
+
+interface AppState {
+  hydrated: boolean;
+  view: 'library' | 'editor';
+  libraryFilter: LibraryFilter;
+  searchQuery: string;
+  notebooks: Notebook[];
+  folders: Folder[];
+  studySets: StudySet[];
+  customStickers: CustomSticker[];
+  openTabIds: string[];
+  activeNotebookId: string | null;
+  activePageId: string | null;
+  editorZoom: number;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  presentationMode: boolean;
+  tools: ToolSettings;
+  settings: AppSettings;
+  selection: SelectionState;
+  zoomBox: ZoomBoxState;
+  ruler: RulerState;
+  recording: {
+    active: boolean;
+    paused: boolean;
+    recordingId: string | null;
+    startedAt: number;
+    elapsedMs: number;
+  };
+  audioSeekRequest: { recordingId: string; offsetMs: number; nonce: number } | null;
+  cloudUser: CloudUser | null;
+  driveAccessToken: string | null;
+  syncStatus: SyncStatus;
+  syncMessage: string;
+  lastSyncedAt: number | null;
+  syncConflict: SyncConflict | null;
+  historyVersion: number;
+  toasts: ToastMessage[];
+  activeModal: null | 'new-notebook' | 'settings' | 'export' | 'stickers';
+
+  // Init
+  hydrate: () => Promise<void>;
+  toast: (text: string, kind?: ToastMessage['kind']) => void;
+  dismissToast: (id: string) => void;
+  setModal: (m: AppState['activeModal']) => void;
+
+  // Navigation
+  setView: (v: 'library' | 'editor') => void;
+  setLibraryFilter: (f: LibraryFilter) => void;
+  setSearchQuery: (q: string) => void;
+  openNotebook: (id: string, pageId?: string) => void;
+  closeTab: (id: string) => void;
+  setActivePage: (pageId: string) => void;
+  setEditorZoom: (z: number) => void;
+  setInspectorOpen: (open: boolean) => void;
+  setInspectorTab: (tab: InspectorTab) => void;
+  setPresentationMode: (on: boolean) => void;
+
+  // Settings & tools
+  updateTools: (patch: Partial<ToolSettings>) => void;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  setZoomBox: (patch: Partial<ZoomBoxState>) => void;
+  setRuler: (patch: Partial<RulerState>) => void;
+  setSelection: (s: SelectionState) => void;
+  clearSelection: () => void;
+
+  // Folders & Notebooks
+  createFolder: (name: string, color: string, parentId?: string | null) => Promise<void>;
+  deleteFolder: (id: string) => Promise<void>;
+  createNotebook: (opts: {
+    title: string;
+    type: DocumentType;
+    folderId: string | null;
+    tags: string[];
+    coverStyle: CoverStyle;
+    template: PaperTemplate;
+    paperTheme: PaperTheme;
+    pageSize: PageSizePreset;
+  }) => Promise<Notebook>;
+  importPdfNotebook: (file: File, folderId?: string | null) => Promise<Notebook | null>;
+  importBackupJson: (file: File) => Promise<void>;
+  updateNotebookMeta: (id: string, patch: Partial<Notebook>) => Promise<void>;
+  duplicateNotebook: (id: string) => Promise<void>;
+  trashNotebook: (id: string) => Promise<void>;
+  restoreNotebook: (id: string) => Promise<void>;
+  permanentlyDeleteNotebook: (id: string) => Promise<void>;
+
+  // Pages & Bookmarks
+  addPage: (afterPageId?: string, template?: PaperTemplate, paperTheme?: PaperTheme) => void;
+  duplicatePage: (pageId: string) => void;
+  deletePage: (pageId: string) => void;
+  movePage: (pageId: string, dir: -1 | 1) => void;
+  rotatePage: (pageId: string) => void;
+  updatePageStyle: (pageId: string, template: PaperTemplate, paperTheme: PaperTheme) => void;
+  togglePageStar: (pageId: string) => void;
+  addBookmark: (pageId: string, title: string) => void;
+  removeBookmark: (bookmarkId: string) => void;
+
+  // Layers
+  addLayer: (name?: string) => void;
+  setActiveLayer: (layerId: string) => void;
+  updateLayer: (layerId: string, patch: Partial<Layer>) => void;
+  deleteLayer: (layerId: string) => void;
+  duplicateLayer: (layerId: string) => void;
+  moveLayer: (layerId: string, dir: -1 | 1) => void;
+  mergeLayerDown: (layerId: string) => void;
+  clearActiveLayer: () => void;
+
+  // Canvas Mutations (with Undo/Redo history)
+  mutateActivePage: (fn: (page: NotebookPage) => void, recordHistory?: boolean) => void;
+  addStroke: (stroke: Stroke) => void;
+  addShape: (shape: ShapeObject) => void;
+  addText: (text: TextObject) => void;
+  updateText: (id: string, patch: Partial<TextObject>) => void;
+  addImage: (img: ImageObject) => void;
+  updateImage: (id: string, patch: Partial<ImageObject>) => void;
+  addTape: (tape: TapeObject) => void;
+  toggleTapeReveal: (id: string) => void;
+  setAllTapesRevealed: (revealed: boolean) => void;
+  deleteSelection: () => void;
+  recolorSelection: (color: string) => void;
+  duplicateSelection: () => void;
+  moveSelectionToLayer: (layerId: string) => void;
+  moveSelectionBy: (dx: number, dy: number) => void;
+  scaleSelection: (scaleX: number, scaleY: number) => void;
+  undo: () => void;
+  redo: () => void;
+  canUndo: () => boolean;
+  canRedo: () => boolean;
+
+  // Audio Sync
+  setRecordingState: (patch: Partial<AppState['recording']>) => void;
+  addRecordingRecord: (rec: AudioRecording) => void;
+  deleteRecordingRecord: (recId: string) => Promise<void>;
+  renameRecordingRecord: (recId: string, name: string) => void;
+  requestAudioSeek: (recordingId: string, offsetMs: number) => void;
+
+  // Study Sets & Stickers
+  saveStudySet: (set: StudySet) => Promise<void>;
+  deleteStudySet: (id: string) => Promise<void>;
+  addCustomSticker: (sticker: CustomSticker) => Promise<void>;
+  deleteCustomSticker: (id: string) => Promise<void>;
+
+  // Google Drive & Firebase Cloud
+  connectFirebaseGoogle: () => Promise<void>;
+  connectStandaloneDrive: () => Promise<void>;
+  disconnectCloud: () => Promise<void>;
+  syncAllWithDrive: (pullRemote?: boolean) => Promise<void>;
+  scheduleDriveSync: (notebookId: string) => void;
+  resolveConflict: (choice: 'local' | 'remote' | 'both') => Promise<void>;
+}
+
+let unsubAuth: (() => void) | null = null;
+
+export const useAppStore = create<AppState>((set, get) => ({
+  hydrated: false,
+  view: 'library',
+  libraryFilter: { kind: 'all' },
+  searchQuery: '',
+  notebooks: [],
+  folders: [],
+  studySets: [],
+  customStickers: [],
+  openTabIds: [],
+  activeNotebookId: null,
+  activePageId: null,
+  editorZoom: 1,
+  inspectorOpen: false,
+  inspectorTab: 'pages',
+  presentationMode: false,
+  tools: DEFAULT_TOOLS,
+  settings: DEFAULT_SETTINGS,
+  selection: EMPTY_SELECTION,
+  zoomBox: { x: 80, y: 180, width: 320, height: 112 },
+  ruler: { x: 410, y: 420, angleDeg: 0, length: 480 },
+  recording: { active: false, paused: false, recordingId: null, startedAt: 0, elapsedMs: 0 },
+  audioSeekRequest: null,
+  cloudUser: null,
+  driveAccessToken: null,
+  syncStatus: 'local',
+  syncMessage: 'Stored locally in browser',
+  lastSyncedAt: null,
+  syncConflict: null,
+  historyVersion: 0,
+  toasts: [],
+  activeModal: null,
+
+  hydrate: async () => {
+    try {
+      const data = await storage.loadAll();
+      let { notebooks, folders, studySets } = data;
+      if (!data.seeded && notebooks.length === 0) {
+        const seed = createSeedData();
+        notebooks = seed.notebooks;
+        folders = seed.folders;
+        studySets = seed.studySets;
+        await Promise.all([
+          ...folders.map((f) => storage.saveFolder(f)),
+          ...notebooks.map((n) => storage.saveNotebook(n)),
+          ...studySets.map((s) => storage.saveStudySet(s)),
+          storage.markSeeded(),
+        ]);
+      }
+
+      const mergedSettings: AppSettings = { ...DEFAULT_SETTINGS, ...(data.settings ?? {}) };
+      const cachedToken = getCachedAccessToken();
+
+      set({
+        hydrated: true,
+        notebooks: notebooks.sort((a, b) => b.updatedAt - a.updatedAt),
+        folders,
+        studySets,
+        customStickers: data.stickers,
+        settings: mergedSettings,
+        driveAccessToken: cachedToken,
+        syncStatus: navigator.onLine ? (cachedToken ? 'pending' : 'local') : 'offline',
+      });
+
+      // Attach Firebase auth listener if config exists
+      if (resolveFirebaseConfig(mergedSettings.firebaseConfigOverride)) {
+        unsubAuth?.();
+        unsubAuth = listenToFirebaseAuth(mergedSettings.firebaseConfigOverride, (user) => {
+          set({ cloudUser: user });
+          if (user && getCachedAccessToken()) {
+            set({ driveAccessToken: getCachedAccessToken(), syncStatus: 'synced' });
+          }
+        });
+      }
+
+      window.addEventListener('online', () => {
+        if (get().driveAccessToken) {
+          set({ syncStatus: 'pending', syncMessage: 'Back online — ready to sync' });
+          void get().syncAllWithDrive(false);
+        }
+      });
+      window.addEventListener('offline', () => {
+        set({ syncStatus: 'offline', syncMessage: 'Offline — saving locally' });
+      });
+    } catch (err) {
+      console.error('Hydration failed', err);
+      set({ hydrated: true });
+    }
+  },
+
+  toast: (text, kind = 'info') => {
+    const id = makeId('tst');
+    set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, kind }] }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3400);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  setModal: (m) => set({ activeModal: m }),
+
+  setView: (v) => set({ view: v }),
+  setLibraryFilter: (f) => set({ libraryFilter: f, view: 'library' }),
+  setSearchQuery: (q) => set({ searchQuery: q }),
+
+  openNotebook: (id, pageId) => {
+    const nb = get().notebooks.find((n) => n.id === id);
+    if (!nb) return;
+    const targetPage =
+      (pageId && nb.pages.find((p) => p.id === pageId)?.id) ||
+      nb.pages[0]?.id ||
+      null;
+    set((s) => ({
+      view: 'editor',
+      activeNotebookId: id,
+      activePageId: targetPage,
+      openTabIds: s.openTabIds.includes(id) ? s.openTabIds : [...s.openTabIds, id],
+      selection: EMPTY_SELECTION,
+      editorZoom: nb.type === 'whiteboard' ? 0.9 : 1,
+    }));
+  },
+
+  closeTab: (id) => {
+    set((s) => {
+      const nextTabs = s.openTabIds.filter((t) => t !== id);
+      if (s.activeNotebookId !== id) {
+        return { openTabIds: nextTabs };
+      }
+      const nextActive = nextTabs[nextTabs.length - 1] ?? null;
+      const nextNb = nextActive ? s.notebooks.find((n) => n.id === nextActive) : null;
+      return {
+        openTabIds: nextTabs,
+        activeNotebookId: nextActive,
+        activePageId: nextNb?.pages[0]?.id ?? null,
+        view: nextActive ? 'editor' : 'library',
+        selection: EMPTY_SELECTION,
+      };
+    });
+  },
+
+  setActivePage: (pageId) => set({ activePageId: pageId, selection: EMPTY_SELECTION }),
+  setEditorZoom: (z) => set({ editorZoom: Math.max(0.35, Math.min(4, Number(z.toFixed(2)))) }),
+  setInspectorOpen: (open) => set({ inspectorOpen: open }),
+  setInspectorTab: (tab) => set({ inspectorTab: tab, inspectorOpen: true }),
+  setPresentationMode: (on) => set({ presentationMode: on }),
+
+  updateTools: (patch) => set((s) => ({ tools: { ...s.tools, ...patch } })),
+
+  updateSettings: (patch) => {
+    const next = { ...get().settings, ...patch };
+    set({ settings: next });
+    void storage.saveSettings(next);
+  },
+
+  setZoomBox: (patch) => set((s) => ({ zoomBox: { ...s.zoomBox, ...patch } })),
+  setRuler: (patch) => set((s) => ({ ruler: { ...s.ruler, ...patch } })),
+  setSelection: (selection) => set({ selection }),
+  clearSelection: () => set({ selection: EMPTY_SELECTION }),
+
+  createFolder: async (name, color, parentId = null) => {
+    const folder: Folder = { id: makeId('fld'), name: name.trim(), color, parentId, createdAt: Date.now() };
+    set((s) => ({ folders: [...s.folders, folder] }));
+    await storage.saveFolder(folder);
+    get().toast(`Created folder "${folder.name}"`, 'success');
+  },
+
+  deleteFolder: async (id) => {
+    const notebooksToUpdate = get().notebooks.filter((n) => n.folderId === id);
+    const updated = get().notebooks.map((n) => (n.folderId === id ? { ...n, folderId: null } : n));
+    set((s) => ({
+      folders: s.folders.filter((f) => f.id !== id && f.parentId !== id),
+      notebooks: updated,
+      libraryFilter: s.libraryFilter.kind === 'folder' && s.libraryFilter.folderId === id ? { kind: 'all' } : s.libraryFilter,
+    }));
+    await storage.deleteFolder(id);
+    await Promise.all(notebooksToUpdate.map((n) => storage.saveNotebook({ ...n, folderId: null })));
+  },
+
+  createNotebook: async (opts) => {
+    const now = Date.now();
+    const firstPage =
+      opts.type === 'whiteboard'
+        ? createBlankPage(opts.pageSize, opts.template, opts.paperTheme, { width: 2400, height: 1800 })
+        : createBlankPage(opts.pageSize, opts.template, opts.paperTheme);
+
+    const nb: Notebook = {
+      id: makeId('nb'),
+      title: opts.title.trim() || 'Untitled Note',
+      type: opts.type,
+      folderId: opts.folderId,
+      tags: opts.tags,
+      favorite: false,
+      coverStyle: opts.coverStyle,
+      defaultTemplate: opts.template,
+      defaultPaperTheme: opts.paperTheme,
+      pageSize: opts.pageSize,
+      pages: [firstPage],
+      bookmarks: [],
+      recordings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    set((s) => ({
+      notebooks: [nb, ...s.notebooks],
+      activeModal: null,
+    }));
+    await storage.saveNotebook(nb);
+    get().openNotebook(nb.id, firstPage.id);
+    get().scheduleDriveSync(nb.id);
+    return nb;
+  },
+
+  importPdfNotebook: async (file, folderId = null) => {
+    try {
+      get().toast(`Importing ${file.name}…`, 'info');
+      const { loadPdfDocument, extractPdfOutline } = await import('../lib/pdfService');
+      const assetKey = `pdf:${makeId('file')}`;
+      const buf = await file.arrayBuffer();
+      const doc = await loadPdfDocument(assetKey, buf);
+      await storage.saveBlob(assetKey, new Blob([buf], { type: 'application/pdf' }), 'application/pdf');
+
+      const pages: NotebookPage[] = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const pdfPage = await doc.getPage(i);
+        const vp = pdfPage.getViewport({ scale: 1 });
+        // Normalize page width around ~820px so ink stroke sizes feel identical across PDFs & notebooks
+        const scale = 820 / Math.max(vp.width, 1);
+        const w = Math.round(vp.width * scale);
+        const h = Math.round(vp.height * scale);
+        pages.push(
+          createBlankPage('ipad', 'blank', 'white', {
+            width: w,
+            height: h,
+            pdfPageNumber: i,
+          })
+        );
+      }
+
+      const outline = await extractPdfOutline(doc);
+      const now = Date.now();
+      const nb: Notebook = {
+        id: makeId('nb'),
+        title: file.name.replace(/\.pdf$/i, ''),
+        type: 'pdf',
+        folderId,
+        tags: ['pdf'],
+        favorite: false,
+        coverStyle: 'charcoal',
+        defaultTemplate: 'blank',
+        defaultPaperTheme: 'white',
+        pageSize: 'ipad',
+        pdfAssetKey: assetKey,
+        pdfFileName: file.name,
+        pages,
+        bookmarks: outline.slice(0, 20).map((o) => ({
+          id: makeId('bm'),
+          pageId: pages[(o.pageNumber ?? 1) - 1]?.id ?? pages[0].id,
+          title: o.title,
+          createdAt: now,
+        })),
+        recordings: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      set((s) => ({ notebooks: [nb, ...s.notebooks] }));
+      await storage.saveNotebook(nb);
+      get().openNotebook(nb.id, pages[0].id);
+      get().scheduleDriveSync(nb.id);
+      get().toast(`Imported PDF (${doc.numPages} pages)`, 'success');
+      return nb;
+    } catch (err) {
+      console.error(err);
+      get().toast(`Could not import PDF: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error');
+      return null;
+    }
+  },
+
+  importBackupJson: async (file) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed?.pages && parsed?.title) {
+        // Single .inote.json notebook import
+        const nb: Notebook = {
+          ...parsed,
+          id: get().notebooks.some((n) => n.id === parsed.id) ? makeId('nb') : parsed.id,
+          updatedAt: Date.now(),
+        };
+        set((s) => ({ notebooks: [nb, ...s.notebooks] }));
+        await storage.saveNotebook(nb);
+        get().openNotebook(nb.id);
+        get().toast(`Imported "${nb.title}"`, 'success');
+      } else if (Array.isArray(parsed?.notebooks)) {
+        // Full workspace backup import
+        for (const nb of parsed.notebooks as Notebook[]) {
+          await storage.saveNotebook(nb);
+        }
+        if (Array.isArray(parsed.folders)) {
+          for (const f of parsed.folders as Folder[]) await storage.saveFolder(f);
+        }
+        if (Array.isArray(parsed.studySets)) {
+          for (const ss of parsed.studySets as StudySet[]) await storage.saveStudySet(ss);
+        }
+        await get().hydrate();
+        get().toast('Backup restored successfully', 'success');
+      } else {
+        throw new Error('Unrecognized I_Note backup format.');
+      }
+    } catch (err) {
+      get().toast(`Import failed: ${err instanceof Error ? err.message : 'Invalid JSON'}`, 'error');
+    }
+  },
+
+  updateNotebookMeta: async (id, patch) => {
+    const updatedAt = Date.now();
+    let target: Notebook | null = null;
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => {
+        if (n.id !== id) return n;
+        target = { ...n, ...patch, updatedAt };
+        return target;
+      }),
+    }));
+    if (target) {
+      await storage.saveNotebook(target);
+      get().scheduleDriveSync(id);
+    }
+  },
+
+  duplicateNotebook: async (id) => {
+    const src = get().notebooks.find((n) => n.id === id);
+    if (!src) return;
+    const now = Date.now();
+    const copy: Notebook = {
+      ...structuredClone(src),
+      id: makeId('nb'),
+      title: `${src.title} Copy`,
+      driveFileId: undefined,
+      driveModifiedTime: undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    set((s) => ({ notebooks: [copy, ...s.notebooks] }));
+    await storage.saveNotebook(copy);
+    get().toast(`Duplicated "${src.title}"`, 'success');
+  },
+
+  trashNotebook: async (id) => {
+    await get().updateNotebookMeta(id, { trashed: true });
+    get().closeTab(id);
+    get().toast('Moved to Trash', 'info');
+  },
+
+  restoreNotebook: async (id) => {
+    await get().updateNotebookMeta(id, { trashed: false });
+    get().toast('Notebook restored', 'success');
+  },
+
+  permanentlyDeleteNotebook: async (id) => {
+    const target = get().notebooks.find((n) => n.id === id);
+    set((s) => ({
+      notebooks: s.notebooks.filter((n) => n.id !== id),
+      openTabIds: s.openTabIds.filter((t) => t !== id),
+    }));
+    await storage.deleteNotebook(id);
+    if (target?.pdfAssetKey) await storage.deleteBlob(target.pdfAssetKey);
+    for (const r of target?.recordings ?? []) await storage.deleteBlob(`audio:${r.id}`);
+    const token = get().driveAccessToken;
+    if (token && target?.driveFileId) {
+      void trashDriveFile(token, target.driveFileId).catch(() => {});
+    }
+    get().toast('Deleted permanently', 'info');
+  },
+
+  // Helper applied inside page mutators
+  mutateActivePage: (fn, recordHistory = true) => {
+    const { activeNotebookId, activePageId, notebooks } = get();
+    if (!activeNotebookId || !activePageId) return;
+    const nb = notebooks.find((n) => n.id === activeNotebookId);
+    if (!nb) return;
+
+    if (recordHistory) pushHistory(nb);
+
+    const clonedPages = nb.pages.map((p) => {
+      if (p.id !== activePageId) return p;
+      const copy = structuredClone(p);
+      fn(copy);
+      return copy;
+    });
+    const updatedNb: Notebook = { ...nb, pages: clonedPages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((item) => (item.id === nb.id ? updatedNb : item)),
+      historyVersion: s.historyVersion + 1,
+    }));
+    void storage.saveNotebook(updatedNb);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  addPage: (afterPageId, template, paperTheme) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    pushHistory(nb);
+    const curPage = nb.pages.find((p) => p.id === (afterPageId ?? get().activePageId));
+    const newPage = createBlankPage(
+      nb.pageSize,
+      template ?? curPage?.template ?? nb.defaultTemplate,
+      paperTheme ?? curPage?.paperTheme ?? nb.defaultPaperTheme
+    );
+    const idx = curPage ? nb.pages.findIndex((p) => p.id === curPage.id) : nb.pages.length - 1;
+    const pages = [...nb.pages];
+    pages.splice(idx + 1, 0, newPage);
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      activePageId: newPage.id,
+      historyVersion: s.historyVersion + 1,
+    }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  duplicatePage: (pageId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    const idx = nb.pages.findIndex((p) => p.id === pageId);
+    if (idx < 0) return;
+    pushHistory(nb);
+    const copy = structuredClone(nb.pages[idx]);
+    copy.id = makeId('pg');
+    const pages = [...nb.pages];
+    pages.splice(idx + 1, 0, copy);
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      activePageId: copy.id,
+    }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  deletePage: (pageId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb || nb.pages.length <= 1) return;
+    pushHistory(nb);
+    const pages = nb.pages.filter((p) => p.id !== pageId);
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      activePageId: s.activePageId === pageId ? pages[0].id : s.activePageId,
+    }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  movePage: (pageId, dir) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    const idx = nb.pages.findIndex((p) => p.id === pageId);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= nb.pages.length) return;
+    pushHistory(nb);
+    const pages = [...nb.pages];
+    const [moved] = pages.splice(idx, 1);
+    pages.splice(target, 0, moved);
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)) }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  rotatePage: (pageId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    pushHistory(nb);
+    const pages = nb.pages.map((p) =>
+      p.id === pageId ? { ...p, rotation: (((p.rotation + 90) % 360) as 0 | 90 | 180 | 270) } : p
+    );
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)) }));
+    void storage.saveNotebook(updated);
+  },
+
+  updatePageStyle: (pageId, template, paperTheme) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    const pages = nb.pages.map((p) => (p.id === pageId ? { ...p, template, paperTheme } : p));
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)) }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+  },
+
+  togglePageStar: (pageId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    const pages = nb.pages.map((p) => (p.id === pageId ? { ...p, starred: !p.starred } : p));
+    const updated = { ...nb, pages, updatedAt: Date.now() };
+    set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)) }));
+    void storage.saveNotebook(updated);
+  },
+
+  addBookmark: (pageId, title) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    const bm: Bookmark = { id: makeId('bm'), pageId, title: title.trim() || 'Bookmark', createdAt: Date.now() };
+    void get().updateNotebookMeta(nb.id, { bookmarks: [...nb.bookmarks, bm] });
+  },
+
+  removeBookmark: (bookmarkId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    void get().updateNotebookMeta(nb.id, { bookmarks: nb.bookmarks.filter((b) => b.id !== bookmarkId) });
+  },
+
+  // Layers
+  addLayer: (name) => {
+    get().mutateActivePage((page) => {
+      const id = makeId('lyr');
+      page.layers.push({
+        id,
+        name: name?.trim() || `Layer ${page.layers.length + 1}`,
+        visible: true,
+        locked: false,
+        opacity: 1,
+        includeInExport: true,
+      });
+      page.activeLayerId = id;
+    });
+  },
+
+  setActiveLayer: (layerId) => {
+    get().mutateActivePage((page) => {
+      if (page.layers.some((l) => l.id === layerId)) page.activeLayerId = layerId;
+    }, false);
+  },
+
+  updateLayer: (layerId, patch) => {
+    get().mutateActivePage((page) => {
+      page.layers = page.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l));
+    }, false);
+  },
+
+  deleteLayer: (layerId) => {
+    get().mutateActivePage((page) => {
+      if (page.layers.length <= 1) return;
+      page.layers = page.layers.filter((l) => l.id !== layerId);
+      page.strokes = page.strokes.filter((s) => s.layerId !== layerId);
+      page.shapes = page.shapes.filter((s) => s.layerId !== layerId);
+      page.texts = page.texts.filter((s) => s.layerId !== layerId);
+      page.images = page.images.filter((s) => s.layerId !== layerId);
+      page.tapes = page.tapes.filter((s) => s.layerId !== layerId);
+      if (page.activeLayerId === layerId) page.activeLayerId = page.layers[page.layers.length - 1].id;
+    });
+  },
+
+  duplicateLayer: (layerId) => {
+    get().mutateActivePage((page) => {
+      const idx = page.layers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+      const src = page.layers[idx];
+      const newId = makeId('lyr');
+      page.layers.splice(idx + 1, 0, { ...src, id: newId, name: `${src.name} Copy` });
+      page.strokes.push(...page.strokes.filter((s) => s.layerId === layerId).map((s) => ({ ...structuredClone(s), id: makeId('str'), layerId: newId })));
+      page.shapes.push(...page.shapes.filter((s) => s.layerId === layerId).map((s) => ({ ...structuredClone(s), id: makeId('shp'), layerId: newId })));
+      page.texts.push(...page.texts.filter((s) => s.layerId === layerId).map((s) => ({ ...structuredClone(s), id: makeId('txt'), layerId: newId })));
+      page.images.push(...page.images.filter((s) => s.layerId === layerId).map((s) => ({ ...structuredClone(s), id: makeId('img'), layerId: newId })));
+      page.tapes.push(...page.tapes.filter((s) => s.layerId === layerId).map((s) => ({ ...structuredClone(s), id: makeId('tap'), layerId: newId })));
+      page.activeLayerId = newId;
+    });
+  },
+
+  moveLayer: (layerId, dir) => {
+    get().mutateActivePage((page) => {
+      const idx = page.layers.findIndex((l) => l.id === layerId);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= page.layers.length) return;
+      const [moved] = page.layers.splice(idx, 1);
+      page.layers.splice(target, 0, moved);
+    });
+  },
+
+  mergeLayerDown: (layerId) => {
+    get().mutateActivePage((page) => {
+      const idx = page.layers.findIndex((l) => l.id === layerId);
+      if (idx <= 0) return;
+      const lowerId = page.layers[idx - 1].id;
+      page.strokes.forEach((s) => { if (s.layerId === layerId) s.layerId = lowerId; });
+      page.shapes.forEach((s) => { if (s.layerId === layerId) s.layerId = lowerId; });
+      page.texts.forEach((s) => { if (s.layerId === layerId) s.layerId = lowerId; });
+      page.images.forEach((s) => { if (s.layerId === layerId) s.layerId = lowerId; });
+      page.tapes.forEach((s) => { if (s.layerId === layerId) s.layerId = lowerId; });
+      page.layers.splice(idx, 1);
+      page.activeLayerId = lowerId;
+    });
+  },
+
+  clearActiveLayer: () => {
+    get().mutateActivePage((page) => {
+      const lid = page.activeLayerId;
+      page.strokes = page.strokes.filter((s) => s.layerId !== lid);
+      page.shapes = page.shapes.filter((s) => s.layerId !== lid);
+      page.texts = page.texts.filter((s) => s.layerId !== lid);
+      page.images = page.images.filter((s) => s.layerId !== lid);
+      page.tapes = page.tapes.filter((s) => s.layerId !== lid);
+    });
+  },
+
+  addStroke: (stroke) => {
+    const rec = get().recording;
+    const withAudio =
+      rec.active && !rec.paused && rec.recordingId
+        ? { ...stroke, audioRef: { recordingId: rec.recordingId, offsetMs: rec.elapsedMs } }
+        : stroke;
+    get().mutateActivePage((page) => {
+      page.strokes.push(withAudio);
+    });
+  },
+
+  addShape: (shape) => get().mutateActivePage((p) => { p.shapes.push(shape); }),
+  addText: (text) => get().mutateActivePage((p) => { p.texts.push(text); }),
+  updateText: (id, patch) => {
+    get().mutateActivePage((p) => {
+      p.texts = p.texts.map((t) => (t.id === id ? { ...t, ...patch } : t));
+    }, false);
+  },
+  addImage: (img) => get().mutateActivePage((p) => { p.images.push(img); }),
+  updateImage: (id, patch) => {
+    get().mutateActivePage((p) => {
+      p.images = p.images.map((i) => (i.id === id ? { ...i, ...patch } : i));
+    }, false);
+  },
+  addTape: (tape) => get().mutateActivePage((p) => { p.tapes.push(tape); }),
+  toggleTapeReveal: (id) => {
+    get().mutateActivePage((p) => {
+      p.tapes = p.tapes.map((t) => (t.id === id ? { ...t, revealed: !t.revealed } : t));
+    }, false);
+  },
+  setAllTapesRevealed: (revealed) => {
+    get().mutateActivePage((p) => {
+      p.tapes = p.tapes.map((t) => ({ ...t, revealed }));
+    }, false);
+  },
+
+  deleteSelection: () => {
+    const sel = get().selection;
+    get().mutateActivePage((p) => {
+      p.strokes = p.strokes.filter((x) => !sel.strokeIds.includes(x.id));
+      p.shapes = p.shapes.filter((x) => !sel.shapeIds.includes(x.id));
+      p.texts = p.texts.filter((x) => !sel.textIds.includes(x.id));
+      p.images = p.images.filter((x) => !sel.imageIds.includes(x.id));
+      p.tapes = p.tapes.filter((x) => !sel.tapeIds.includes(x.id));
+    });
+    set({ selection: EMPTY_SELECTION });
+  },
+
+  recolorSelection: (color) => {
+    const sel = get().selection;
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => { if (sel.strokeIds.includes(s.id)) s.color = color; });
+      p.shapes.forEach((s) => { if (sel.shapeIds.includes(s.id)) s.color = color; });
+      p.texts.forEach((t) => { if (sel.textIds.includes(t.id)) t.color = color; });
+    });
+  },
+
+  duplicateSelection: () => {
+    const sel = get().selection;
+    const offset = 22;
+    const nextSel: SelectionState = { strokeIds: [], shapeIds: [], textIds: [], imageIds: [], tapeIds: [], bounds: sel.bounds ? { ...sel.bounds, x: sel.bounds.x + offset, y: sel.bounds.y + offset } : null };
+    get().mutateActivePage((p) => {
+      for (const s of p.strokes.filter((x) => sel.strokeIds.includes(x.id))) {
+        const id = makeId('str');
+        p.strokes.push({ ...structuredClone(s), id, points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })) });
+        nextSel.strokeIds.push(id);
+      }
+      for (const sh of p.shapes.filter((x) => sel.shapeIds.includes(x.id))) {
+        const id = makeId('shp');
+        p.shapes.push({ ...structuredClone(sh), id, x1: sh.x1 + offset, y1: sh.y1 + offset, x2: sh.x2 + offset, y2: sh.y2 + offset });
+        nextSel.shapeIds.push(id);
+      }
+      for (const tx of p.texts.filter((x) => sel.textIds.includes(x.id))) {
+        const id = makeId('txt');
+        p.texts.push({ ...structuredClone(tx), id, x: tx.x + offset, y: tx.y + offset });
+        nextSel.textIds.push(id);
+      }
+      for (const im of p.images.filter((x) => sel.imageIds.includes(x.id))) {
+        const id = makeId('img');
+        p.images.push({ ...structuredClone(im), id, x: im.x + offset, y: im.y + offset });
+        nextSel.imageIds.push(id);
+      }
+      for (const tp of p.tapes.filter((x) => sel.tapeIds.includes(x.id))) {
+        const id = makeId('tap');
+        p.tapes.push({ ...structuredClone(tp), id, x: tp.x + offset, y: tp.y + offset });
+        nextSel.tapeIds.push(id);
+      }
+    });
+    set({ selection: nextSel });
+  },
+
+  moveSelectionToLayer: (layerId) => {
+    const sel = get().selection;
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => { if (sel.strokeIds.includes(s.id)) s.layerId = layerId; });
+      p.shapes.forEach((s) => { if (sel.shapeIds.includes(s.id)) s.layerId = layerId; });
+      p.texts.forEach((t) => { if (sel.textIds.includes(t.id)) t.layerId = layerId; });
+      p.images.forEach((i) => { if (sel.imageIds.includes(i.id)) i.layerId = layerId; });
+      p.tapes.forEach((t) => { if (sel.tapeIds.includes(t.id)) t.layerId = layerId; });
+    });
+    get().toast('Moved selection to layer', 'success');
+  },
+
+  moveSelectionBy: (dx, dy) => {
+    const sel = get().selection;
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => {
+        if (sel.strokeIds.includes(s.id)) s.points.forEach((pt) => { pt.x += dx; pt.y += dy; });
+      });
+      p.shapes.forEach((s) => {
+        if (sel.shapeIds.includes(s.id)) { s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy; }
+      });
+      p.texts.forEach((t) => {
+        if (sel.textIds.includes(t.id)) { t.x += dx; t.y += dy; }
+      });
+      p.images.forEach((i) => {
+        if (sel.imageIds.includes(i.id)) { i.x += dx; i.y += dy; }
+      });
+      p.tapes.forEach((t) => {
+        if (sel.tapeIds.includes(t.id)) { t.x += dx; t.y += dy; }
+      });
+    }, false);
+    if (sel.bounds) {
+      set({ selection: { ...sel, bounds: { ...sel.bounds, x: sel.bounds.x + dx, y: sel.bounds.y + dy } } });
+    }
+  },
+
+  scaleSelection: (scaleX, scaleY) => {
+    const sel = get().selection;
+    if (!sel.bounds) return;
+    const { x: ox, y: oy, width: bw, height: bh } = sel.bounds;
+    get().mutateActivePage((p) => {
+      p.strokes.forEach((s) => {
+        if (!sel.strokeIds.includes(s.id)) return;
+        s.points.forEach((pt) => {
+          pt.x = ox + (pt.x - ox) * scaleX;
+          pt.y = oy + (pt.y - oy) * scaleY;
+        });
+      });
+      p.shapes.forEach((s) => {
+        if (!sel.shapeIds.includes(s.id)) return;
+        s.x1 = ox + (s.x1 - ox) * scaleX;
+        s.y1 = oy + (s.y1 - oy) * scaleY;
+        s.x2 = ox + (s.x2 - ox) * scaleX;
+        s.y2 = oy + (s.y2 - oy) * scaleY;
+      });
+      p.texts.forEach((t) => {
+        if (!sel.textIds.includes(t.id)) return;
+        t.x = ox + (t.x - ox) * scaleX;
+        t.y = oy + (t.y - oy) * scaleY;
+        t.width = Math.max(40, t.width * scaleX);
+        t.height = Math.max(24, t.height * scaleY);
+      });
+      p.images.forEach((i) => {
+        if (!sel.imageIds.includes(i.id)) return;
+        i.x = ox + (i.x - ox) * scaleX;
+        i.y = oy + (i.y - oy) * scaleY;
+        i.width = Math.max(24, i.width * scaleX);
+        i.height = Math.max(24, i.height * scaleY);
+      });
+      p.tapes.forEach((t) => {
+        if (!sel.tapeIds.includes(t.id)) return;
+        t.x = ox + (t.x - ox) * scaleX;
+        t.y = oy + (t.y - oy) * scaleY;
+        t.width = Math.max(24, t.width * scaleX);
+      });
+    }, false);
+    set({
+      selection: {
+        ...sel,
+        bounds: { x: ox, y: oy, width: Math.max(18, bw * scaleX), height: Math.max(18, bh * scaleY) },
+      },
+    });
+  },
+
+  undo: () => {
+    const { activeNotebookId, notebooks } = get();
+    if (!activeNotebookId) return;
+    const stack = historyMap.get(activeNotebookId);
+    if (!stack || stack.past.length === 0) return;
+    const nb = notebooks.find((n) => n.id === activeNotebookId);
+    if (!nb) return;
+    stack.future.push(structuredClone(nb.pages));
+    const prevPages = stack.past.pop()!;
+    const updated = { ...nb, pages: prevPages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      selection: EMPTY_SELECTION,
+      historyVersion: s.historyVersion + 1,
+    }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+    get().toast('Undo', 'info');
+  },
+
+  redo: () => {
+    const { activeNotebookId, notebooks } = get();
+    if (!activeNotebookId) return;
+    const stack = historyMap.get(activeNotebookId);
+    if (!stack || stack.future.length === 0) return;
+    const nb = notebooks.find((n) => n.id === activeNotebookId);
+    if (!nb) return;
+    stack.past.push(structuredClone(nb.pages));
+    const nextPages = stack.future.pop()!;
+    const updated = { ...nb, pages: nextPages, updatedAt: Date.now() };
+    set((s) => ({
+      notebooks: s.notebooks.map((n) => (n.id === nb.id ? updated : n)),
+      selection: EMPTY_SELECTION,
+      historyVersion: s.historyVersion + 1,
+    }));
+    void storage.saveNotebook(updated);
+    get().scheduleDriveSync(nb.id);
+    get().toast('Redo', 'info');
+  },
+
+  canUndo: () => {
+    const id = get().activeNotebookId;
+    if (!id) return false;
+    return (historyMap.get(id)?.past.length ?? 0) > 0;
+  },
+
+  canRedo: () => {
+    const id = get().activeNotebookId;
+    if (!id) return false;
+    return (historyMap.get(id)?.future.length ?? 0) > 0;
+  },
+
+  // Audio Sync
+  setRecordingState: (patch) => set((s) => ({ recording: { ...s.recording, ...patch } })),
+  addRecordingRecord: (rec) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    void get().updateNotebookMeta(nb.id, { recordings: [...nb.recordings, rec] });
+  },
+  deleteRecordingRecord: async (recId) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    await storage.deleteBlob(`audio:${recId}`);
+    await get().updateNotebookMeta(nb.id, { recordings: nb.recordings.filter((r) => r.id !== recId) });
+  },
+  renameRecordingRecord: (recId, name) => {
+    const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+    if (!nb) return;
+    void get().updateNotebookMeta(nb.id, {
+      recordings: nb.recordings.map((r) => (r.id === recId ? { ...r, name: name.trim() || r.name } : r)),
+    });
+  },
+  requestAudioSeek: (recordingId, offsetMs) =>
+    set({ audioSeekRequest: { recordingId, offsetMs, nonce: Date.now() }, inspectorOpen: true, inspectorTab: 'audio' }),
+
+  // Study Sets & Custom Stickers
+  saveStudySet: async (studySet) => {
+    const exists = get().studySets.some((s) => s.id === studySet.id);
+    const updated = { ...studySet, updatedAt: Date.now() };
+    set((s) => ({
+      studySets: exists ? s.studySets.map((x) => (x.id === updated.id ? updated : x)) : [updated, ...s.studySets],
+    }));
+    await storage.saveStudySet(updated);
+  },
+  deleteStudySet: async (id) => {
+    set((s) => ({ studySets: s.studySets.filter((x) => x.id !== id) }));
+    await storage.deleteStudySet(id);
+  },
+  addCustomSticker: async (sticker) => {
+    set((s) => ({ customStickers: [sticker, ...s.customStickers] }));
+    await storage.saveSticker(sticker);
+  },
+  deleteCustomSticker: async (id) => {
+    set((s) => ({ customStickers: s.customStickers.filter((x) => x.id !== id) }));
+    await storage.deleteSticker(id);
+  },
+
+  // Google Drive & Firebase Cloud
+  connectFirebaseGoogle: async () => {
+    try {
+      set({ syncStatus: 'syncing', syncMessage: 'Signing in with Google…' });
+      const { user, accessToken } = await signInWithFirebaseGoogle(get().settings.firebaseConfigOverride);
+      set({ cloudUser: user, driveAccessToken: accessToken, syncStatus: 'pending', syncMessage: 'Connected to Google Drive' });
+      get().toast(`Signed in as ${user.email}`, 'success');
+      await get().syncAllWithDrive(true);
+    } catch (err) {
+      set({ syncStatus: 'error', syncMessage: err instanceof Error ? err.message : 'Sign-in failed' });
+      get().toast(err instanceof Error ? err.message : 'Google Sign-In failed', 'error');
+    }
+  },
+
+  connectStandaloneDrive: async () => {
+    try {
+      const clientId =
+        get().settings.googleClientIdOverride?.trim() ||
+        import.meta.env.VITE_GOOGLE_CLIENT_ID ||
+        '';
+      set({ syncStatus: 'syncing', syncMessage: 'Connecting Google Drive…' });
+      const { user, accessToken } = await signInWithStandaloneGoogleDrive(clientId);
+      set({ cloudUser: user, driveAccessToken: accessToken, syncStatus: 'pending', syncMessage: 'Connected to Google Drive' });
+      get().toast(`Google Drive linked (${user.email})`, 'success');
+      await get().syncAllWithDrive(true);
+    } catch (err) {
+      set({ syncStatus: 'error', syncMessage: err instanceof Error ? err.message : 'Drive sign-in failed' });
+      get().toast(err instanceof Error ? err.message : 'Drive sign-in failed', 'error');
+    }
+  },
+
+  disconnectCloud: async () => {
+    clearAccessToken();
+    await signOutFirebase(get().settings.firebaseConfigOverride).catch(() => {});
+    set({
+      cloudUser: null,
+      driveAccessToken: null,
+      syncStatus: 'local',
+      syncMessage: 'Disconnected — storing locally',
+      lastSyncedAt: null,
+    });
+    get().toast('Disconnected Google Drive', 'info');
+  },
+
+  scheduleDriveSync: (notebookId) => {
+    const { driveAccessToken, settings } = get();
+    if (!driveAccessToken || !settings.autoSaveDrive || !navigator.onLine) return;
+    set({ syncStatus: 'pending', syncMessage: 'Changes pending sync…' });
+    const prev = driveSyncTimers.get(notebookId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      void (async () => {
+        const token = get().driveAccessToken;
+        const nb = get().notebooks.find((n) => n.id === notebookId);
+        if (!token || !nb) return;
+        try {
+          set({ syncStatus: 'syncing', syncMessage: `Syncing "${nb.title}"…` });
+          const folders = await ensureDriveFolders(token);
+          const result = await uploadNotebookToDrive(token, folders, nb);
+          const syncedNb = { ...nb, driveFileId: result.driveFileId, driveModifiedTime: result.modifiedTime };
+          set((s) => ({
+            notebooks: s.notebooks.map((x) => (x.id === nb.id ? syncedNb : x)),
+            syncStatus: 'synced',
+            syncMessage: 'All notes synced to Google Drive',
+            lastSyncedAt: Date.now(),
+          }));
+          await storage.saveNotebook(syncedNb);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+            clearAccessToken();
+            set({ driveAccessToken: null, syncStatus: 'error', syncMessage: 'Drive session expired — please reconnect' });
+          } else {
+            set({ syncStatus: 'error', syncMessage: 'Sync failed — changes saved locally' });
+          }
+        }
+      })();
+    }, 2800);
+    driveSyncTimers.set(notebookId, timer);
+  },
+
+  syncAllWithDrive: async (pullRemote = true) => {
+    const token = get().driveAccessToken;
+    if (!token) {
+      get().toast('Connect Google Drive in Settings first', 'info');
+      return;
+    }
+    if (!navigator.onLine) {
+      set({ syncStatus: 'offline', syncMessage: 'Offline — will sync when connected' });
+      return;
+    }
+    try {
+      set({ syncStatus: 'syncing', syncMessage: 'Syncing with Google Drive…' });
+      const driveFolders = await ensureDriveFolders(token);
+
+      if (pullRemote) {
+        const manifest = await fetchManifestFromDrive(token, driveFolders);
+        if (manifest) {
+          // Merge folders & study sets gently
+          const folderIds = new Set(get().folders.map((f) => f.id));
+          for (const rf of manifest.folders ?? []) {
+            if (!folderIds.has(rf.id)) {
+              await storage.saveFolder(rf);
+              set((s) => ({ folders: [...s.folders, rf] }));
+            }
+          }
+          const ssIds = new Set(get().studySets.map((s) => s.id));
+          for (const rss of manifest.studySets ?? []) {
+            if (!ssIds.has(rss.id)) {
+              await storage.saveStudySet(rss);
+              set((s) => ({ studySets: [...s.studySets, rss] }));
+            }
+          }
+        }
+
+        const remoteFiles = await listDriveNotebooks(token, driveFolders);
+        for (const rf of remoteFiles) {
+          const nbId = rf.name.replace(/\.inote\.json$/, '');
+          const local = get().notebooks.find((n) => n.id === nbId);
+          const remoteTs = Date.parse(rf.modifiedTime);
+          if (!local) {
+            const downloaded = await downloadNotebookFromDrive(token, rf.id);
+            downloaded.driveModifiedTime = rf.modifiedTime;
+            await storage.saveNotebook(downloaded);
+            set((s) => ({ notebooks: [downloaded, ...s.notebooks] }));
+          } else if (
+            local.driveModifiedTime &&
+            rf.modifiedTime !== local.driveModifiedTime &&
+            local.updatedAt > Date.parse(local.driveModifiedTime) + 5000 &&
+            remoteTs > Date.parse(local.driveModifiedTime) + 5000
+          ) {
+            const remoteNb = await downloadNotebookFromDrive(token, rf.id);
+            set({
+              syncConflict: {
+                notebookId: local.id,
+                notebookTitle: local.title,
+                localUpdatedAt: local.updatedAt,
+                remoteModifiedTime: rf.modifiedTime,
+                remoteNotebook: remoteNb,
+              },
+              syncStatus: 'pending',
+              syncMessage: `Conflict detected for "${local.title}"`,
+            });
+            return;
+          }
+        }
+      }
+
+      // Upload all local notebooks
+      const updatedList: Notebook[] = [];
+      for (const nb of get().notebooks) {
+        const res = await uploadNotebookToDrive(token, driveFolders, nb);
+        const synced = { ...nb, driveFileId: res.driveFileId, driveModifiedTime: res.modifiedTime };
+        await storage.saveNotebook(synced);
+        updatedList.push(synced);
+      }
+
+      const manifest: DriveManifest = {
+        version: 1,
+        updatedAt: Date.now(),
+        folders: get().folders,
+        studySets: get().studySets,
+        notebookIndex: updatedList.map((n) => ({
+          id: n.id,
+          title: n.title,
+          driveFileId: n.driveFileId!,
+          updatedAt: n.updatedAt,
+          trashed: n.trashed,
+        })),
+      };
+      await uploadManifestToDrive(token, driveFolders, manifest);
+
+      set({
+        notebooks: updatedList.sort((a, b) => b.updatedAt - a.updatedAt),
+        syncStatus: 'synced',
+        syncMessage: 'All notes synced to Google Drive',
+        lastSyncedAt: Date.now(),
+      });
+      get().toast('Synced with Google Drive', 'success');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+        clearAccessToken();
+        set({ driveAccessToken: null, syncStatus: 'error', syncMessage: 'Drive token expired — please reconnect' });
+      } else {
+        set({ syncStatus: 'error', syncMessage: err instanceof Error ? err.message : 'Sync failed' });
+      }
+      get().toast(`Drive sync issue: ${err instanceof Error ? err.message : 'Unknown error'}`, 'error');
+    }
+  },
+
+  resolveConflict: async (choice) => {
+    const conflict = get().syncConflict;
+    if (!conflict) return;
+    const local = get().notebooks.find((n) => n.id === conflict.notebookId);
+    set({ syncConflict: null });
+    if (!local) return;
+
+    if (choice === 'remote') {
+      const merged = { ...conflict.remoteNotebook, driveModifiedTime: conflict.remoteModifiedTime };
+      await storage.saveNotebook(merged);
+      set((s) => ({ notebooks: s.notebooks.map((n) => (n.id === merged.id ? merged : n)) }));
+      get().toast(`Loaded Drive version of "${merged.title}"`, 'info');
+    } else if (choice === 'both') {
+      const copy: Notebook = {
+        ...structuredClone(local),
+        id: makeId('nb'),
+        title: `${local.title} (Local Copy)`,
+        driveFileId: undefined,
+        driveModifiedTime: undefined,
+        updatedAt: Date.now(),
+      };
+      const mergedRemote = { ...conflict.remoteNotebook, driveModifiedTime: conflict.remoteModifiedTime };
+      await storage.saveNotebook(copy);
+      await storage.saveNotebook(mergedRemote);
+      set((s) => ({
+        notebooks: [copy, ...s.notebooks.map((n) => (n.id === mergedRemote.id ? mergedRemote : n))],
+      }));
+      get().toast('Kept both versions', 'success');
+    } else {
+      get().toast('Keeping local version — uploading to Drive…', 'info');
+    }
+    await get().syncAllWithDrive(false);
+  },
+}));

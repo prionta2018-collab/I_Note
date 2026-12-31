@@ -1,0 +1,59 @@
+/**
+ * Optional Gemini API Study Companion.
+ * Uses the user's own API key saved ONLY in local IndexedDB settings (never bundled or committed).
+ */
+export async function callGemini(params: {
+  apiKey: string;
+  model?: string;
+  prompt: string;
+  imagePngBase64?: string;
+}): Promise<string> {
+  const key = params.apiKey.trim();
+  if (!key) {
+    throw new Error('Add your Gemini API key in Settings → AI Assistant to unlock handwriting OCR, summaries, math help, and AI flashcards.');
+  }
+  const model = params.model?.trim() || 'gemini-2.0-flash';
+  const parts: Array<Record<string, unknown>> = [{ text: params.prompt }];
+
+  if (params.imagePngBase64) {
+    const clean = params.imagePngBase64.replace(/^data:image\/\w+;base64,/, '');
+    parts.push({
+      inline_data: {
+        mime_type: 'image/png',
+        data: clean,
+      },
+    });
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key,
+    },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: 1600,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Gemini API returned ${res.status}: ${errText.slice(0, 220)}`);
+  }
+
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts
+    ?.map((p: { text?: string }) => p.text ?? '')
+    .join('')
+    .trim();
+
+  if (!text) {
+    throw new Error('Gemini returned an empty response.');
+  }
+  return text;
+}
