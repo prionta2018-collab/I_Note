@@ -901,7 +901,6 @@ const AITab: React.FC<{ notebook: Notebook; page: NotebookPage }> = ({ notebook,
 
       const result = await callGemini({
         apiKey: settings.geminiApiKey,
-        model: settings.geminiModel,
         prompt: promptMap[mode],
         imagePngBase64: base64,
       });

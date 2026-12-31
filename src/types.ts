@@ -331,6 +331,7 @@ export interface ToolSettings {
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   toolbarDock: ToolbarDock;
+  toolbarDockPinned?: boolean;
   autoSaveDrive: boolean;
   showZoomWindow: boolean;
   zoomWindowScale: number;

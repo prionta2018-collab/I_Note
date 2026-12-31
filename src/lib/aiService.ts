@@ -1,10 +1,14 @@
 /**
+ * Single source of truth for the AI model (configured in code only; hidden from user Settings).
+ */
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+
+/**
  * Optional Gemini API Study Companion.
  * Uses the user's own API key saved ONLY in local IndexedDB settings (never bundled or committed).
  */
 export async function callGemini(params: {
   apiKey: string;
-  model?: string;
   prompt: string;
   imagePngBase64?: string;
 }): Promise<string> {
@@ -12,7 +16,6 @@ export async function callGemini(params: {
   if (!key) {
     throw new Error('Add your Gemini API key in Settings → AI Assistant to unlock handwriting OCR, summaries, math help, and AI flashcards.');
   }
-  const model = params.model?.trim() || 'gemini-2.5-flash';
   const parts: Array<Record<string, unknown>> = [{ text: params.prompt }];
 
   if (params.imagePngBase64) {
@@ -25,7 +28,7 @@ export async function callGemini(params: {
     });
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_GEMINI_MODEL)}:generateContent`;
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: {

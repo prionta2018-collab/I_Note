@@ -67,7 +67,6 @@ export const LibraryView: React.FC = () => {
   const [folderColor, setFolderColor] = useState(FOLDER_COLORS[0]);
   const [menuNotebookId, setMenuNotebookId] = useState<string | null>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
-  const jsonInputRef = useRef<HTMLInputElement>(null);
 
   const tagTree = useMemo(() => {
     const allTags: string[] = [];
@@ -330,17 +329,6 @@ export const LibraryView: React.FC = () => {
           e.target.value = '';
         }}
       />
-      <input
-        ref={jsonInputRef}
-        type="file"
-        accept="application/json,.json,application/zip,.zip"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void importBackupJson(file);
-          e.target.value = '';
-        }}
-      />
 
       {/* Sidebar */}
       {sidebarOpen && (
@@ -512,16 +500,9 @@ export const LibraryView: React.FC = () => {
             )}
           </nav>
 
-          {/* Bottom user / import actions */}
-          <div className="p-3 border-t border-black/8 dark:border-white/8 space-y-2">
-            <button
-              onClick={() => jsonInputRef.current?.click()}
-              className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-medium text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8 transition"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Import .zip / .json Backup
-            </button>
-            {cloudUser && (
+          {/* Bottom signed-in user */}
+          {cloudUser && (
+            <div className="p-3 border-t border-black/8 dark:border-white/8">
               <div className="px-3 py-1.5 flex items-center gap-2 rounded-xl bg-black/4 dark:bg-white/5">
                 {cloudUser.photoURL ? (
                   <img src={cloudUser.photoURL} alt="" className="w-6 h-6 rounded-full" />
@@ -535,8 +516,8 @@ export const LibraryView: React.FC = () => {
                   <div className="text-[10px] text-ink-subtle truncate">{cloudUser.email}</div>
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </aside>
       )}
 

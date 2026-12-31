@@ -102,7 +102,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showStatusPill: true,
   showGridView: true,
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-helium',
 };
 
 const EMPTY_SELECTION: SelectionState = {

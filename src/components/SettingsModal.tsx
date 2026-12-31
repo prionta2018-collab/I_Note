@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   Database,
@@ -9,10 +9,11 @@ import {
   RefreshCw,
   Sparkles,
   Sun,
+  Upload,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { resolveFirebaseConfig } from '../lib/firebase';
+import { getDriveQuota } from '../lib/googleDrive';
 import { storage } from '../lib/storage';
 import { formatBytes } from '../lib/id';
 import type { ToolbarDock } from '../types';
@@ -34,50 +35,32 @@ export const SettingsModal: React.FC = () => {
     updateSettings,
     updateTools,
     connectFirebaseGoogle,
-    connectStandaloneDrive,
     disconnectCloud,
     syncAllWithDrive,
+    importBackupJson,
     toast,
   } = useAppStore();
 
   const [tab, setTab] = useState<'general' | 'cloud' | 'ai' | 'data'>('cloud');
-  const [fbJson, setFbJson] = useState(
-    settings.firebaseConfigOverride ? JSON.stringify(settings.firebaseConfigOverride, null, 2) : ''
-  );
-  const [googleClientId, setGoogleClientId] = useState(settings.googleClientIdOverride || '');
   const [storageStats, setStorageStats] = useState<{ usageBytes: number; quotaBytes: number; blobCount: number } | null>(null);
+  const [driveQuota, setDriveQuota] = useState<{ usage: number; limit: number } | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (activeModal === 'settings') {
-      void storage.getStorageEstimate().then(setStorageStats);
+    if (activeModal !== 'settings') return;
+    void storage.getStorageEstimate().then(setStorageStats);
+    if (driveAccessToken) {
+      void getDriveQuota(driveAccessToken).then(setDriveQuota);
+    } else {
+      setDriveQuota(null);
     }
-  }, [activeModal]);
+  }, [activeModal, driveAccessToken]);
 
   if (activeModal !== 'settings') return null;
 
-  const hasFirebase = Boolean(resolveFirebaseConfig(settings.firebaseConfigOverride));
-
-  const saveFirebaseConfig = () => {
-    try {
-      if (!fbJson.trim()) {
-        updateSettings({ firebaseConfigOverride: undefined });
-        toast('Cleared runtime Firebase config', 'info');
-        return;
-      }
-      const parsed = JSON.parse(fbJson);
-      if (!parsed.apiKey || !parsed.projectId || !parsed.authDomain || !parsed.appId) {
-        throw new Error('JSON must include apiKey, authDomain, projectId, and appId.');
-      }
-      updateSettings({ firebaseConfigOverride: parsed });
-      toast('Firebase config saved! Ready to sign in with Google.', 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Invalid JSON', 'error');
-    }
-  };
-
   const exportFullZipBackup = async () => {
     try {
-      toast('Building lossless .zip backup…', 'info');
+      toast('Building portable .zip backup…', 'info');
       const { exportWorkspaceToZip } = await import('../lib/backupZip');
       const blob = await exportWorkspaceToZip({ notebooks, folders, studySets });
       const url = URL.createObjectURL(blob);
@@ -93,26 +76,25 @@ export const SettingsModal: React.FC = () => {
   };
 
   const exportFullBackup = () => {
-    const payload = {
-      version: 1,
-      exportedAt: Date.now(),
-      notebooks,
-      folders,
-      studySets,
-    };
+    const payload = { version: 1, exportedAt: Date.now(), notebooks, folders, studySets };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `I_Note_Full_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `I_Note_Metadata_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
-    toast('Full workspace JSON backup downloaded', 'success');
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Metadata JSON backup downloaded', 'success');
   };
+
+  const drivePct =
+    driveQuota && driveQuota.limit > 0
+      ? Math.min(100, Math.round((driveQuota.usage / driveQuota.limit) * 100))
+      : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-sm animate-fade-in-up">
-      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-paper-50 dark:bg-studio-surface rounded-3xl border border-black/10 dark:border-white/10 shadow-popover overflow-hidden">
+      <div className="w-full max-w-xl max-h-[88vh] flex flex-col bg-paper-50 dark:bg-studio-surface rounded-3xl border border-black/10 dark:border-white/10 shadow-popover overflow-hidden">
         <div className="px-6 py-4 flex items-center justify-between border-b border-black/8 dark:border-white/8">
           <h2 className="text-lg font-bold tracking-tight">Settings</h2>
           <button onClick={() => setModal(null)} className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10">
@@ -122,7 +104,7 @@ export const SettingsModal: React.FC = () => {
 
         <div className="px-6 pt-3 flex gap-1.5 border-b border-black/6 dark:border-white/6 pb-3 overflow-x-auto thin-scroll">
           {[
-            { id: 'cloud' as const, label: 'Google Drive & Firebase', icon: Cloud },
+            { id: 'cloud' as const, label: 'Google Drive', icon: Cloud },
             { id: 'general' as const, label: 'iPad & Appearance', icon: Monitor },
             { id: 'ai' as const, label: 'AI Assistant', icon: Sparkles },
             { id: 'data' as const, label: 'Storage & Backup', icon: Database },
@@ -145,27 +127,45 @@ export const SettingsModal: React.FC = () => {
         <div className="flex-1 overflow-y-auto thin-scroll p-6 space-y-5 text-xs">
           {tab === 'cloud' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-3">
-                <div className="flex items-center justify-between">
+              <div className="p-5 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-4">
+                <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="text-sm font-bold flex items-center gap-2">
                       <HardDrive className="w-4 h-4 text-studio-accent" />
-                      User Google Drive Storage
+                      Google Drive Storage
                     </div>
-                    <p className="text-ink-subtle mt-0.5">
-                      Notes, PDFs, audio & stickers sync cleanly into <code className="font-mono text-[11px]">My Drive/I_Note/</code> using the minimal <code className="font-mono text-[11px]">drive.file</code> scope.
+                    <p className="text-ink-subtle mt-1 leading-relaxed">
+                      Connect your personal Google Drive to store notes, PDFs, audio &amp; images inside{' '}
+                      <code className="font-mono text-[11px]">My Drive/I_Note/</code> — keeping everything private and freeing up device storage.
                     </p>
                   </div>
                   <span
-                    className={`px-2.5 py-1 rounded-full font-semibold ${
+                    className={`shrink-0 px-2.5 py-1 rounded-full font-semibold ${
                       driveAccessToken
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : 'bg-black/6 dark:bg-white/10 text-ink-muted'
                     }`}
                   >
-                    {syncStatus.toUpperCase()}
+                    {driveAccessToken ? syncStatus.toUpperCase() : 'LOCAL'}
                   </span>
                 </div>
+
+                {driveQuota && driveQuota.limit > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex justify-between text-[11px] text-ink-muted">
+                      <span>Google Drive Usage</span>
+                      <span className="font-mono tabular-nums">
+                        {formatBytes(driveQuota.usage)} / {formatBytes(driveQuota.limit)} ({drivePct}%)
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-black/8 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-studio-accent transition-all duration-300"
+                        style={{ width: `${drivePct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="text-[11px] text-ink-muted">{syncMessage}</div>
                 {lastSyncedAt && (
@@ -175,7 +175,7 @@ export const SettingsModal: React.FC = () => {
                 )}
 
                 {cloudUser ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/6 dark:border-white/8">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-black/6 dark:border-white/8">
                     <div className="flex items-center gap-2">
                       {cloudUser.photoURL && <img src={cloudUser.photoURL} alt="" className="w-7 h-7 rounded-full" />}
                       <div>
@@ -193,14 +193,10 @@ export const SettingsModal: React.FC = () => {
                         </button>
                       ) : (
                         <button
-                          onClick={() =>
-                            cloudUser.provider === 'firebase'
-                              ? void connectFirebaseGoogle()
-                              : void connectStandaloneDrive()
-                          }
+                          onClick={() => void connectFirebaseGoogle()}
                           className="px-3 py-1.5 rounded-xl bg-studio-accent text-white font-semibold"
                         >
-                          Reconnect Drive Token
+                          Reconnect Drive
                         </button>
                       )}
                       <button
@@ -212,23 +208,12 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      onClick={() => void connectFirebaseGoogle()}
-                      disabled={!hasFirebase}
-                      className="px-4 py-2 rounded-xl bg-studio-accent hover:bg-studio-accent-hover text-white font-semibold disabled:opacity-40"
-                    >
-                      Sign in with Firebase Google
-                    </button>
-                    {!hasFirebase && (
-                      <button
-                        onClick={() => void connectStandaloneDrive()}
-                        className="px-4 py-2 rounded-xl bg-white dark:bg-studio-surface border border-black/15 dark:border-white/15 font-semibold"
-                      >
-                        Connect Drive Directly (GIS)
-                      </button>
-                    )}
-                  </div>
+                  <button
+                    onClick={() => void connectFirebaseGoogle()}
+                    className="w-full py-2.5 rounded-xl bg-studio-accent hover:bg-studio-accent-hover text-white font-semibold flex items-center justify-center gap-2 transition"
+                  >
+                    <Cloud className="w-4 h-4" /> Connect Google Drive
+                  </button>
                 )}
 
                 <label className="flex items-center gap-2 pt-1 cursor-pointer">
@@ -240,52 +225,10 @@ export const SettingsModal: React.FC = () => {
                   />
                   <span>Auto-sync edits to Google Drive in the background</span>
                 </label>
-              </div>
 
-              {/* Optional Runtime Firebase Web App Config */}
-              <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-2.5">
-                <div className="font-bold">Firebase Web App Config (Optional Runtime Override)</div>
-                <p className="text-ink-subtle">
-                  Normally provided via <code className="font-mono">.env</code> (<code className="font-mono">VITE_FIREBASE_*</code>) when hosting on Firebase. You can also paste your web app JSON here to test immediately:
+                <p className="text-[10.5px] text-ink-subtle pt-1 border-t border-black/6 dark:border-white/8">
+                  Privacy: I_Note only accesses files it creates inside your <code className="font-mono">I_Note/</code> folder (minimal <code className="font-mono">drive.file</code> scope) and never reads your other Drive files.
                 </p>
-                <textarea
-                  value={fbJson}
-                  onChange={(e) => setFbJson(e.target.value)}
-                  rows={5}
-                  placeholder={'{\n  "apiKey": "...",\n  "authDomain": "your-app.firebaseapp.com",\n  "projectId": "your-app",\n  "appId": "..."\n}'}
-                  className="w-full p-2.5 rounded-xl font-mono text-[11px] bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10"
-                />
-                <button
-                  onClick={saveFirebaseConfig}
-                  className="px-3 py-1.5 rounded-lg bg-ink text-white font-semibold"
-                >
-                  Save Firebase Config
-                </button>
-              </div>
-
-              {/* Standalone Google OAuth Client ID */}
-              <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-2">
-                <div className="font-bold">Standalone Google OAuth Client ID (Optional)</div>
-                <p className="text-ink-subtle">
-                  Use this if connecting directly to Google Drive without Firebase Auth.
-                </p>
-                <div className="flex gap-2">
-                  <input
-                    value={googleClientId}
-                    onChange={(e) => setGoogleClientId(e.target.value)}
-                    placeholder="123456-abc.apps.googleusercontent.com"
-                    className="flex-1 px-3 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 font-mono text-[11px]"
-                  />
-                  <button
-                    onClick={() => {
-                      updateSettings({ googleClientIdOverride: googleClientId.trim() });
-                      toast('Saved Google Client ID', 'success');
-                    }}
-                    className="px-3 py-2 rounded-xl bg-ink text-white font-semibold"
-                  >
-                    Save
-                  </button>
-                </div>
               </div>
             </div>
           )}
@@ -317,12 +260,15 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-semibold text-ink-muted block mb-2">Toolbar Dock Position</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="font-semibold text-ink-muted">Toolbar Position</label>
+                  <span className="text-[10.5px] text-ink-subtle">You can also swipe the toolbar handle directly!</span>
+                </div>
                 <div className="grid grid-cols-4 gap-2">
                   {(['top', 'bottom', 'left', 'right'] as ToolbarDock[]).map((d) => (
                     <button
                       key={d}
-                      onClick={() => updateSettings({ toolbarDock: d })}
+                      onClick={() => updateSettings({ toolbarDock: d, toolbarDockPinned: true })}
                       className={`py-2 rounded-xl border capitalize font-semibold ${
                         settings.toolbarDock === d ? 'border-studio-accent bg-studio-accent-soft text-studio-accent' : 'border-black/10 dark:border-white/10'
                       }`}
@@ -336,7 +282,7 @@ export const SettingsModal: React.FC = () => {
               <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-3">
                 <div className="font-bold">Apple Pencil (iPad) Optimization</div>
                 <label className="flex items-center justify-between">
-                  <span>Palm Rejection (Pencil-Only Drawing)</span>
+                  <span>Pencil Mode (fingers scroll &amp; zoom)</span>
                   <input
                     type="checkbox"
                     checked={tools.pencilOnlyMode}
@@ -371,9 +317,9 @@ export const SettingsModal: React.FC = () => {
 
           {tab === 'ai' && (
             <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-3">
-              <div className="font-bold text-sm">Optional Gemini API Integration</div>
+              <div className="font-bold text-sm">AI Study Assistant</div>
               <p className="text-ink-subtle leading-relaxed">
-                Unlocks Handwriting → Text OCR, Page Summaries, Step-by-Step Math Solver, Ask My Note, and Auto-Generated Study Flashcards. Your key stays strictly on this device in IndexedDB.
+                Enter your Gemini API key to unlock Handwriting → Text OCR, Page Summaries, Step-by-Step Math Solver, Ask My Note, and Auto-Generated Study Flashcards. Your key stays strictly on this device.
               </p>
               <div>
                 <label className="font-semibold text-ink-muted block mb-1">Gemini API Key</label>
@@ -385,33 +331,22 @@ export const SettingsModal: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 font-mono"
                 />
               </div>
-              <div>
-                <label className="font-semibold text-ink-muted block mb-1">Model</label>
-                <div className="flex gap-2">
-                  <select
-                    value={['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'].includes(settings.geminiModel) ? settings.geminiModel : 'custom'}
-                    onChange={(e) => {
-                      if (e.target.value !== 'custom') updateSettings({ geminiModel: e.target.value });
-                    }}
-                    className="px-2.5 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 text-xs"
-                  >
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
-                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                    <option value="gemini-2.0-flash">gemini-2.0-flash (Legacy)</option>
-                    <option value="custom">Custom</option>
-                  </select>
-                  <input
-                    value={settings.geminiModel}
-                    onChange={(e) => updateSettings({ geminiModel: e.target.value })}
-                    className="flex-1 px-3 py-2 rounded-xl bg-paper-50 dark:bg-studio-surface border border-black/10 dark:border-white/10 font-mono text-xs"
-                  />
-                </div>
-              </div>
             </div>
           )}
 
           {tab === 'data' && (
             <div className="space-y-4">
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept="application/json,.json,application/zip,.zip"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void importBackupJson(file);
+                  e.target.value = '';
+                }}
+              />
               <div className="p-4 rounded-2xl bg-white dark:bg-studio-elevated border border-black/8 dark:border-white/8 space-y-2">
                 <div className="font-bold text-sm">On-Device Offline Cache</div>
                 <div className="grid grid-cols-3 gap-3 pt-2 text-center">
@@ -438,12 +373,20 @@ export const SettingsModal: React.FC = () => {
                 >
                   Download Portable Full Backup (.zip — includes PDFs, Audio &amp; Images)
                 </button>
-                <button
-                  onClick={exportFullBackup}
-                  className="w-full py-2 rounded-xl bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 font-semibold"
-                >
-                  Download Metadata Only (.json)
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={exportFullBackup}
+                    className="py-2 rounded-xl bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 font-semibold"
+                  >
+                    Export Metadata (.json)
+                  </button>
+                  <button
+                    onClick={() => backupInputRef.current?.click()}
+                    className="py-2 rounded-xl bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Restore Backup
+                  </button>
+                </div>
               </div>
               <p className="text-[11px] text-ink-subtle">
                 Tip for iPad: Open I_Note in Safari → Share → <strong>Add to Home Screen</strong> for the full-screen standalone app experience!

@@ -81,6 +81,12 @@ export const EditorView: React.FC = () => {
   } = useAppStore();
 
   const isPortrait = useIsPortrait();
+  // Respect user's manual swipe/drag dock choice; otherwise auto-dock LEFT in portrait for maximum writing space
+  const effectiveDock = settings.toolbarDockPinned
+    ? settings.toolbarDock
+    : isPortrait
+      ? 'left'
+      : settings.toolbarDock;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const programmaticScrollRef = useRef(false);
@@ -89,16 +95,17 @@ export const EditorView: React.FC = () => {
   const pageIndex = notebook ? Math.max(0, notebook.pages.findIndex((p) => p.id === activePageId)) : 0;
   const page = notebook?.pages[pageIndex] ?? null;
 
-  // Auto-fit page width cleanly beside the left rail when entering Portrait orientation on iPad
+  // Auto-fit page width cleanly beside the toolbar rail when entering Portrait orientation on iPad
   useEffect(() => {
     if (!notebook || !page || notebook.type === 'whiteboard') return;
     if (isPortrait) {
-      const availW = Math.max(280, window.innerWidth - 96);
+      const sidePad = effectiveDock === 'left' || effectiveDock === 'right' ? 96 : 24;
+      const availW = Math.max(280, window.innerWidth - sidePad);
       if (page.width * editorZoom > availW + 4) {
         setEditorZoom(Math.max(0.5, Number((availW / page.width).toFixed(2))));
       }
     }
-  }, [isPortrait, notebook?.id]);
+  }, [isPortrait, effectiveDock, notebook?.id]);
 
   // Track which page is centered in view while scrolling continuously up & down
   useEffect(() => {
@@ -167,8 +174,6 @@ export const EditorView: React.FC = () => {
     if (target) scrollToPage(target.id);
   };
 
-  // Automatically dock tools on the LEFT edge in Portrait orientation to maximize writing space!
-  const effectiveDock = isPortrait ? 'left' : settings.toolbarDock;
   const isVerticalDock = effectiveDock === 'left' || effectiveDock === 'right';
 
   return (
@@ -376,9 +381,17 @@ export const EditorView: React.FC = () => {
                   : 'flex-col'
           }`}
         >
-          {/* Floating / Dockable Single-Rail Toolbar (LEFT side in portrait automatically!) */}
+          {/* Floating / Dockable Single-Rail Toolbar (swipe grip handle to dock on any side!) */}
           {!presentationMode && (
-            <div className={`shrink-0 z-30 ${isVerticalDock ? 'p-1.5 sm:p-2 flex items-start justify-center overflow-y-auto thin-scroll' : 'pt-2 pb-1'}`}>
+            <div
+              className={`shrink-0 z-30 transition-all duration-200 ease-out ${
+                isVerticalDock
+                  ? 'p-1.5 sm:p-2 flex items-start justify-center overflow-y-auto thin-scroll'
+                  : effectiveDock === 'bottom'
+                    ? 'pb-2 pt-1'
+                    : 'pt-2 pb-1'
+              }`}
+            >
               <Toolbar dock={effectiveDock} />
             </div>
           )}
