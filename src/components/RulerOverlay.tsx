@@ -86,6 +86,7 @@ export const RulerOverlay: React.FC<{ zoom: number }> = ({ zoom }) => {
         height: '60px',
         transform: `rotate(${ruler.angleDeg}deg)`,
         transformOrigin: 'center center',
+        touchAction: 'none',
       }}
       onPointerDown={(e) => handlePointerDown(e, 'move')}
       onPointerMove={handlePointerMove}

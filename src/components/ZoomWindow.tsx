@@ -238,7 +238,7 @@ export const ZoomWindow: React.FC<ZoomWindowProps> = ({ page }) => {
 
       <canvas
         ref={canvasRef}
-        style={{ width: `${viewWidth}px`, height: `${boxHeight}px` }}
+        style={{ width: `${viewWidth}px`, height: `${boxHeight}px`, touchAction: 'none' }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

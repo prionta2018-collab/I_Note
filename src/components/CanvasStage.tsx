@@ -42,7 +42,9 @@ import { RulerOverlay } from './RulerOverlay';
 interface CanvasStageProps {
   notebook: Notebook;
   page: NotebookPage;
+  isActivePage: boolean;
   zoom: number;
+  onActivatePage: () => void;
   onJumpToPdfPage: (pageNumber: number) => void;
 }
 
@@ -103,7 +105,14 @@ const ResolvedImage: React.FC<{
   );
 };
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, onJumpToPdfPage }) => {
+export const CanvasStage: React.FC<CanvasStageProps> = ({
+  notebook,
+  page,
+  isActivePage,
+  zoom,
+  onActivatePage,
+  onJumpToPdfPage,
+}) => {
   const {
     tools,
     settings,
@@ -367,42 +376,66 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     };
   }, []);
 
-  // Hard-block iPadOS Safari native text selection, Copy/LookUp/Translate callout, and rubber-band drag on the drawing canvas!
+  // Hard-block iPadOS Safari native text selection & Copy/LookUp/Translate callout on Apple Pencil,
+  // while letting DIRECT FINGER touches scroll smoothly up & down when Pencil-Only mode is ON!
   useEffect(() => {
     const canvas = liveCanvasRef.current;
     const stage = stageRef.current;
     if (!canvas || !stage) return;
 
-    const blockDefault = (e: Event) => {
+    const hasStylusTouch = (e: TouchEvent) => {
+      for (let i = 0; i < e.touches.length; i++) {
+        const touch = e.touches[i] as Touch & { touchType?: string };
+        if (touch.touchType === 'stylus') return true;
+      }
+      return false;
+    };
+
+    const blockSelection = (e: Event) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
       e.preventDefault();
     };
-    const blockTouchMove = (e: TouchEvent) => {
+
+    const onTouchStart = (e: TouchEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
-      // Allow single-finger scroll only when in Pan tool or Pencil-Only mode with no active pen stroke
-      if (tools.activeTool === 'pan') return;
-      if (tools.pencilOnlyMode && !isPenDownRef.current && e.touches.length === 1 && Date.now() - lastPenTimeRef.current > 600) {
+      if (hasStylusTouch(e) || isPenDownRef.current) {
+        e.preventDefault();
+        return;
+      }
+      // In Pencil-Only mode (or Pan tool), allow native finger scrolling & pinch-zoom across the page!
+      if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
         return;
       }
       e.preventDefault();
     };
 
-    canvas.addEventListener('touchstart', blockDefault, { passive: false });
-    canvas.addEventListener('touchmove', blockTouchMove, { passive: false });
-    canvas.addEventListener('contextmenu', blockDefault, { passive: false });
-    stage.addEventListener('selectstart', blockDefault, { passive: false });
-    stage.addEventListener('gesturestart', blockDefault as EventListener, { passive: false });
-    stage.addEventListener('contextmenu', blockDefault, { passive: false });
+    const onTouchMove = (e: TouchEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+      if (hasStylusTouch(e) || isPenDownRef.current) {
+        e.preventDefault();
+        return;
+      }
+      if (tools.pencilOnlyMode || tools.activeTool === 'pan') {
+        return;
+      }
+      e.preventDefault();
+    };
+
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('contextmenu', blockSelection, { passive: false });
+    stage.addEventListener('selectstart', blockSelection, { passive: false });
+    stage.addEventListener('contextmenu', blockSelection, { passive: false });
 
     return () => {
-      canvas.removeEventListener('touchstart', blockDefault);
-      canvas.removeEventListener('touchmove', blockTouchMove);
-      canvas.removeEventListener('contextmenu', blockDefault);
-      stage.removeEventListener('selectstart', blockDefault);
-      stage.removeEventListener('gesturestart', blockDefault as EventListener);
-      stage.removeEventListener('contextmenu', blockDefault);
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('contextmenu', blockSelection);
+      stage.removeEventListener('selectstart', blockSelection);
+      stage.removeEventListener('contextmenu', blockSelection);
     };
   }, [tools.activeTool, tools.pencilOnlyMode]);
 
@@ -617,16 +650,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       lastPenTimeRef.current = Date.now();
     }
 
-    // Multi-touch tracking for Undo/Redo taps & Pinch zoom (strictly ignore palm touch while pen is active!)
+    // Multi-touch tracking: in Pencil-Only mode, fingers natively scroll/pinch up & down (except quick tap on Study Tape or 2/3-finger tap Undo/Redo).
     if (e.pointerType === 'touch') {
-      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 700) {
+      if (isPenDownRef.current || Date.now() - lastPenTimeRef.current < 450) {
         return;
       }
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY, startTime: Date.now() });
       const count = activeTouchesRef.current.size;
       if (count > touchPeakCountRef.current) touchPeakCountRef.current = count;
       if (count === 1) touchMovedRef.current = false;
-      if (count === 2) {
+      if (count === 2 && !tools.pencilOnlyMode) {
         const pts = Array.from(activeTouchesRef.current.values());
         pinchStartRef.current = {
           dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
@@ -636,7 +669,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
         drawLiveOverlay();
         return;
       }
-      if (count >= 3) return;
+      if (count >= 2) return;
       if (tools.pencilOnlyMode) {
         const touchPt = toPagePoint(e.clientX, e.clientY);
         const hitTape = findTapeAt(touchPt.x, touchPt.y);
@@ -648,6 +681,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
     }
 
     if (tools.activeTool === 'pan') return;
+    if (!isActivePage) {
+      onActivatePage();
+    }
     e.preventDefault();
 
     const rawPt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
@@ -1261,9 +1297,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
         })}
       </div>
 
-      {/* Layer 4: Live Drawing Surface (captures Apple Pencil / Touch / Mouse events) */}
+      {/* Layer 4: Live Drawing Surface (Apple Pencil draws; fingers scroll smoothly in Pencil-Only mode!) */}
       <canvas
         ref={liveCanvasRef}
+        style={{
+          touchAction: tools.pencilOnlyMode || tools.activeTool === 'pan' ? 'pan-x pan-y pinch-zoom' : 'none',
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1300,7 +1339,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       />
 
       {/* Zoom Window Target Rectangle */}
-      {settings.showZoomWindow && (
+      {isActivePage && settings.showZoomWindow && (
         <div
           style={{
             left: `${zoomBox.x}px`,
@@ -1336,7 +1375,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       )}
 
       {/* Lasso Selection Bounding Box & Floating Context Bar */}
-      {selection.bounds && (
+      {isActivePage && selection.bounds && (
         <div
           style={{
             left: `${selection.bounds.x}px`,
@@ -1411,7 +1450,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ notebook, page, zoom, 
       )}
 
       {/* Digital Rotatable Ruler */}
-      <RulerOverlay zoom={zoom} />
+      {isActivePage && <RulerOverlay zoom={zoom} />}
     </div>
   );
 };

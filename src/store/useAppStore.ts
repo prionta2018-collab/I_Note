@@ -75,7 +75,7 @@ const DEFAULT_TOOLS: ToolSettings = {
   eraserEraseTapes: false,
   previousDrawTool: 'pen',
   shapeKind: 'rounded-rect',
-  shapeColor: '#2E4FA8',
+  shapeColor: '#2F5AF0',
   shapeFillColor: null,
   shapeWidth: 2.5,
   shapeDashed: false,
@@ -86,7 +86,7 @@ const DEFAULT_TOOLS: ToolSettings = {
   holdToSnap: true,
   pencilOnlyMode: true,
   pencilInputMode: 'auto',
-  textColor: '#172033',
+  textColor: '#181B22',
   textFontFamily: 'sans',
   textFontSize: 18,
 };

@@ -315,7 +315,7 @@ export const LibraryView: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full w-full bg-rt-sunk dark:bg-rt-dark safe-top safe-bottom">
+    <div className="flex h-full w-full bg-paper-100 dark:bg-studio-dark safe-top safe-bottom">
       <input
         ref={pdfInputRef}
         type="file"
@@ -342,99 +342,86 @@ export const LibraryView: React.FC = () => {
         }}
       />
 
-      {/* Deep-Navy Sidebar (matching Research Trail shell) */}
+      {/* Sidebar */}
       {sidebarOpen && (
-        <aside className="w-60 lg:w-64 shrink-0 h-full bg-rt-navy dark:bg-rt-navy-dark text-[#EAF0F8] border-r border-white/10 flex flex-col safe-left">
-          <div className="px-4 py-4 flex items-center justify-between border-b border-white/10">
+        <aside className="w-56 lg:w-64 shrink-0 h-full border-r border-black/8 dark:border-white/8 bg-paper-50/90 dark:bg-studio-surface/90 backdrop-blur-xl flex flex-col safe-left">
+          <div className="px-4 py-4 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-white/12 border border-white/15 flex items-center justify-center">
-                <BookOpen className="w-4 h-4 text-[#AFC2F8]" />
+              <div className="w-8 h-8 rounded-xl bg-studio-accent flex items-center justify-center shadow-sm">
+                <BookOpen className="w-4 h-4 text-white" />
               </div>
               <div>
-                <h1 className="font-display text-[19px] font-bold tracking-tight leading-none text-white">I_Note</h1>
-                <p className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-[#8F9EB5] mt-1">
-                  iPad · Drive Storage
+                <h1 className="text-[15px] font-bold tracking-tight leading-none">I_Note</h1>
+                <p className="text-[10px] text-ink-subtle dark:text-slate-400 mt-0.5 font-medium">
+                  iPad Studio · Drive Storage
                 </p>
               </div>
             </div>
             <button
               onClick={() => setModal('settings')}
-              className="p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white transition"
+              className="p-1.5 rounded-lg text-ink-muted hover:bg-black/5 dark:hover:bg-white/10"
               aria-label="Settings"
             >
               <Settings className="w-4 h-4" />
             </button>
           </div>
 
-          <nav className="flex-1 overflow-y-auto navy-scroll px-3 py-4 space-y-6">
-            <div>
-              <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#8F9EB5] px-2.5 mb-2">
-                Library
-              </div>
-              <div className="space-y-1">
-                {[
-                  { key: 'all', label: 'All Notes', icon: BookOpen, color: '#AFC2F8', count: activeCount, filter: { kind: 'all' as const } },
-                  { key: 'recent', label: 'Recent', icon: Clock, color: '#7FCFC8', count: Math.min(activeCount, 12), filter: { kind: 'recent' as const } },
-                  { key: 'favorites', label: 'Favorites', icon: Star, color: '#EDB878', count: favCount, filter: { kind: 'favorites' as const } },
-                  { key: 'study', label: 'Study Sets', icon: GraduationCap, color: '#C6B2F1', filter: { kind: 'study' as const } },
-                  { key: 'templates', label: 'Templates', icon: Grid3X3, color: '#8FCDEB', filter: { kind: 'templates' as const } },
-                  { key: 'trash', label: 'Trash', icon: Trash2, color: '#EEAABF', count: trashCount || undefined, filter: { kind: 'trash' as const } },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  const active = libraryFilter.kind === item.key;
-                  return (
-                    <button
-                      key={item.key}
-                      onClick={() => setLibraryFilter(item.filter)}
-                      className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-[13.5px] transition ${
-                        active
-                          ? 'bg-white/12 text-white font-bold'
-                          : 'text-[#DCE4F0] hover:bg-white/6'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <span
-                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition"
-                          style={{
-                            backgroundColor: active ? item.color : `${item.color}26`,
-                            color: active ? '#0F2342' : item.color,
-                          }}
-                        >
-                          <Icon className="w-3.5 h-3.5" />
-                        </span>
-                        {item.label}
+          <nav className="flex-1 overflow-y-auto thin-scroll px-2.5 pb-4 space-y-5">
+            <div className="space-y-0.5">
+              {[
+                { key: 'all', label: 'All Notes', icon: BookOpen, count: activeCount, filter: { kind: 'all' as const } },
+                { key: 'recent', label: 'Recent', icon: Clock, count: Math.min(activeCount, 12), filter: { kind: 'recent' as const } },
+                { key: 'favorites', label: 'Favorites', icon: Star, count: favCount, filter: { kind: 'favorites' as const } },
+                { key: 'study', label: 'Study Sets', icon: GraduationCap, filter: { kind: 'study' as const } },
+                { key: 'templates', label: 'Templates', icon: Grid3X3, filter: { kind: 'templates' as const } },
+                { key: 'trash', label: 'Trash', icon: Trash2, count: trashCount || undefined, filter: { kind: 'trash' as const } },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = libraryFilter.kind === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    onClick={() => setLibraryFilter(item.filter)}
+                    className={`w-full px-3 py-2 rounded-xl flex items-center justify-between text-[13px] font-medium transition ${
+                      active
+                        ? 'bg-studio-accent text-white shadow-sm'
+                        : 'text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="w-4 h-4" />
+                      {item.label}
+                    </span>
+                    {item.count !== undefined && (
+                      <span className={`text-[11px] tabular-nums ${active ? 'text-white/80' : 'text-ink-subtle'}`}>
+                        {item.count}
                       </span>
-                      {item.count !== undefined && (
-                        <span className={`font-mono text-[11px] tabular-nums ${active ? 'text-white/85' : 'text-[#8F9EB5]'}`}>
-                          {item.count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Folders */}
             <div>
-              <div className="px-2.5 mb-2 flex items-center justify-between">
-                <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#8F9EB5]">Folders</span>
+              <div className="px-3 mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">Folders</span>
                 <button
                   onClick={() => setNewFolderOpen((v) => !v)}
-                  className="p-1 rounded-md text-[#8F9EB5] hover:text-white hover:bg-white/10"
+                  className="p-1 rounded-md text-ink-subtle hover:text-ink hover:bg-black/5 dark:hover:bg-white/10"
                   title="New folder"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                 </button>
               </div>
               {newFolderOpen && (
-                <form onSubmit={handleCreateFolder} className="px-1.5 mb-2.5 space-y-2 animate-fade-in-up">
+                <form onSubmit={handleCreateFolder} className="px-2 mb-2 space-y-2 animate-fade-in-up">
                   <input
                     autoFocus
                     value={folderName}
                     onChange={(e) => setFolderName(e.target.value)}
                     placeholder="Folder name…"
-                    className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white/10 text-white placeholder:text-white/45 border border-white/15 outline-none focus:ring-2 focus:ring-[#AFC2F8]"
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-studio-elevated border border-black/10 dark:border-white/10 outline-none focus:ring-2 focus:ring-studio-accent"
                   />
                   <div className="flex items-center justify-between">
                     <div className="flex gap-1">
@@ -443,14 +430,14 @@ export const LibraryView: React.FC = () => {
                           key={c}
                           type="button"
                           onClick={() => setFolderColor(c)}
-                          className={`w-4 h-4 rounded-full ${folderColor === c ? 'ring-2 ring-offset-1 ring-offset-[#0F2342] ring-white' : ''}`}
+                          className={`w-4 h-4 rounded-full ${folderColor === c ? 'ring-2 ring-offset-1 ring-ink/40' : ''}`}
                           style={{ backgroundColor: c }}
                         />
                       ))}
                     </div>
                     <button
                       type="submit"
-                      className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#AFC2F8] text-[#0F2342]"
+                      className="px-2 py-1 rounded-md text-[11px] font-semibold bg-studio-accent text-white"
                     >
                       Add
                     </button>
@@ -464,8 +451,10 @@ export const LibraryView: React.FC = () => {
                   return (
                     <div
                       key={folder.id}
-                      className={`group flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[13px] cursor-pointer transition ${
-                        active ? 'bg-white/12 text-white font-bold' : 'text-[#DCE4F0] hover:bg-white/6'
+                      className={`group flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] cursor-pointer transition ${
+                        active
+                          ? 'bg-studio-accent-soft dark:bg-studio-accent/20 text-studio-accent dark:text-blue-300 font-semibold'
+                          : 'text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8'
                       }`}
                       onClick={() => setLibraryFilter({ kind: 'folder', folderId: folder.id })}
                     >
@@ -474,7 +463,7 @@ export const LibraryView: React.FC = () => {
                         <span className="truncate">{folder.name}</span>
                       </span>
                       <span className="flex items-center gap-1">
-                        <span className="font-mono text-[11px] text-[#8F9EB5] tabular-nums">{count}</span>
+                        <span className="text-[11px] text-ink-subtle tabular-nums">{count}</span>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -482,7 +471,7 @@ export const LibraryView: React.FC = () => {
                               void deleteFolder(folder.id);
                             }
                           }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 text-[#8F9EB5] hover:text-rose-300 transition"
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-ink-subtle hover:text-rose-500 transition"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -496,7 +485,7 @@ export const LibraryView: React.FC = () => {
             {/* Nested Tags */}
             {tagTree.length > 0 && (
               <div>
-                <div className="px-2.5 mb-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[#8F9EB5]">
+                <div className="px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
                   Tags
                 </div>
                 <div className="space-y-0.5">
@@ -506,9 +495,11 @@ export const LibraryView: React.FC = () => {
                       <button
                         key={item.tag}
                         onClick={() => setLibraryFilter({ kind: 'tag', tag: item.tag })}
-                        style={{ paddingLeft: `${10 + item.depth * 14}px` }}
-                        className={`w-full pr-2.5 py-1.5 rounded-xl flex items-center gap-1.5 text-[12.5px] transition ${
-                          active ? 'bg-white/12 text-[#AFC2F8] font-bold' : 'text-[#BAC6D7] hover:bg-white/6'
+                        style={{ paddingLeft: `${12 + item.depth * 14}px` }}
+                        className={`w-full pr-3 py-1.5 rounded-xl flex items-center gap-1.5 text-[12.5px] transition ${
+                          active
+                            ? 'bg-studio-accent-soft dark:bg-studio-accent/20 text-studio-accent dark:text-blue-300 font-semibold'
+                            : 'text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8'
                         }`}
                       >
                         <Hash className="w-3.5 h-3.5 opacity-60 shrink-0" />
@@ -522,26 +513,26 @@ export const LibraryView: React.FC = () => {
           </nav>
 
           {/* Bottom user / import actions */}
-          <div className="p-3 border-t border-white/10 space-y-2 bg-black/15">
+          <div className="p-3 border-t border-black/8 dark:border-white/8 space-y-2">
             <button
               onClick={() => jsonInputRef.current?.click()}
-              className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-medium text-[#BAC6D7] hover:bg-white/8 hover:text-white transition"
+              className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-xs font-medium text-ink-muted dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/8 transition"
             >
               <Upload className="w-3.5 h-3.5" />
               Import .inote.json Backup
             </button>
             {cloudUser && (
-              <div className="px-3 py-2 flex items-center gap-2 rounded-xl bg-white/6 border border-white/10">
+              <div className="px-3 py-1.5 flex items-center gap-2 rounded-xl bg-black/4 dark:bg-white/5">
                 {cloudUser.photoURL ? (
-                  <img src={cloudUser.photoURL} alt="" className="w-7 h-7 rounded-full ring-1 ring-white/20" />
+                  <img src={cloudUser.photoURL} alt="" className="w-6 h-6 rounded-full" />
                 ) : (
-                  <div className="w-7 h-7 rounded-full bg-[#AFC2F8] text-[#0F2342] text-[11px] font-bold flex items-center justify-center">
+                  <div className="w-6 h-6 rounded-full bg-studio-accent text-white text-[10px] font-bold flex items-center justify-center">
                     {cloudUser.displayName[0]}
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <div className="text-[11.5px] font-bold text-white truncate">{cloudUser.displayName}</div>
-                  <div className="text-[10px] text-[#8F9EB5] truncate">{cloudUser.email}</div>
+                  <div className="text-[11px] font-semibold truncate">{cloudUser.displayName}</div>
+                  <div className="text-[10px] text-ink-subtle truncate">{cloudUser.email}</div>
                 </div>
               </div>
             )}
@@ -550,23 +541,18 @@ export const LibraryView: React.FC = () => {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 h-full flex flex-col min-w-0 safe-right bg-rt-sunk dark:bg-rt-dark">
-        {/* Top bar with Research-Trail grid banner feel */}
-        <header className="px-4 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-rt-line dark:border-rt-line-dark rt-hero-grid">
+      <main className="flex-1 h-full flex flex-col min-w-0 safe-right">
+        {/* Top bar */}
+        <header className="px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 border-b border-black/6 dark:border-white/6 bg-paper-100/80 dark:bg-studio-dark/80 backdrop-blur-md">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setSidebarOpen((v) => !v)}
-              className="p-2 rounded-xl hover:bg-black/6 dark:hover:bg-white/10 text-ink-muted dark:text-slate-300"
+              className="p-2 rounded-xl hover:bg-black/6 dark:hover:bg-white/10 text-ink-muted"
               aria-label="Toggle sidebar"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="min-w-0">
-              <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-subtle dark:text-slate-400 hidden sm:block">
-                iPad Workspace · {driveAccessToken ? 'Drive Connected' : 'Local Storage'}
-              </div>
-              <h2 className="font-display text-xl font-bold tracking-tight truncate">{currentHeading}</h2>
-            </div>
+            <h2 className="text-lg font-bold tracking-tight truncate">{currentHeading}</h2>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -577,21 +563,21 @@ export const LibraryView: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search notes, text, #tags…"
-                  className="w-56 2xl:w-64 pl-9 pr-3 py-1.5 rounded-xl text-xs bg-white dark:bg-rt-surface border border-rt-line dark:border-rt-line-dark outline-none focus:ring-2 focus:ring-rt-accent dark:focus:ring-rt-accent-dark"
+                  className="w-56 2xl:w-64 pl-9 pr-3 py-1.5 rounded-full text-xs bg-white dark:bg-studio-surface border border-black/8 dark:border-white/10 outline-none focus:ring-2 focus:ring-studio-accent"
                 />
               </div>
             )}
             {renderSyncPill()}
             <button
               onClick={() => pdfInputRef.current?.click()}
-              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-rt-surface border border-paper-300 dark:border-rt-line-dark hover:border-rt-accent dark:hover:border-rt-accent-dark transition"
+              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white dark:bg-studio-surface border border-black/10 dark:border-white/10 hover:bg-black/5 dark:hover:bg-white/10 transition"
             >
               <FileUp className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Import PDF</span>
             </button>
             <button
               onClick={() => setModal('new-notebook')}
-              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rt-accent hover:bg-studio-accent-hover dark:bg-rt-accent-dark dark:text-rt-navy text-white shadow-sm transition"
+              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-studio-accent hover:bg-studio-accent-hover text-white shadow-sm transition"
             >
               <Plus className="w-4 h-4" />
               <span>New Note</span>

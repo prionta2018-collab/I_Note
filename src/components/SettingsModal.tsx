@@ -199,7 +199,7 @@ export const SettingsModal: React.FC = () => {
                     <button
                       onClick={() => void connectFirebaseGoogle()}
                       disabled={!hasFirebase}
-                      className="px-4 py-2 rounded-xl bg-rt-accent hover:bg-studio-accent-hover dark:bg-rt-accent-dark dark:text-rt-navy text-white font-semibold disabled:opacity-40"
+                      className="px-4 py-2 rounded-xl bg-studio-accent hover:bg-studio-accent-hover text-white font-semibold disabled:opacity-40"
                     >
                       Sign in with Firebase Google
                     </button>

@@ -3,9 +3,11 @@ import {
   ArrowRight,
   ArrowUpRight,
   Bandage,
+  Brush,
   Circle,
   Diamond,
   Eraser,
+  Feather,
   Hand,
   Highlighter,
   Image as ImageIcon,
@@ -13,13 +15,14 @@ import {
   Mic,
   Minus,
   MousePointerClick,
+  Pen,
+  Pencil,
   PenTool,
   Pointer,
   Ruler,
   ScanSearch,
   Shapes,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Star,
   Sticker,
@@ -30,11 +33,30 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { makeId } from '../lib/id';
 import { storage } from '../lib/storage';
-import type { EraserMode, PenKind, ShapeKind, TapeStyle, ToolType } from '../types';
+import type { EraserMode, PenKind, ShapeKind, TapeStyle, ToolbarDock, ToolType } from '../types';
 
+const PEN_SIZE_PRESETS = [
+  { px: 1.3, label: '0.13mm' },
+  { px: 2.2, label: '0.35mm' },
+  { px: 3.2, label: '0.50mm' },
+  { px: 6.5, label: '1.9mm' },
+  { px: 11.5, label: '3.8mm' },
+];
+
+const HIGHLIGHT_SIZE_PRESETS = [
+  { px: 10, label: 'Thin' },
+  { px: 16, label: 'Med' },
+  { px: 22, label: 'Bold' },
+  { px: 30, label: 'Wide' },
+  { px: 40, label: 'XL' },
+];
+
+const ERASER_SIZE_PRESETS = [8, 14, 22, 34, 48];
 const EXTRA_COLORS = ['#181B22', '#475569', '#2F5AF0', '#0EA5E9', '#059669', '#D97706', '#DC2626', '#E11D48', '#7C3AED', '#FFFFFF'];
 
-export const Toolbar: React.FC = () => {
+const POPOVER_TOOLS: ToolType[] = ['pen', 'highlighter', 'eraser', 'shape', 'tape', 'text', 'laser'];
+
+export const Toolbar: React.FC<{ dock?: ToolbarDock }> = ({ dock }) => {
   const {
     tools,
     settings,
@@ -50,31 +72,11 @@ export const Toolbar: React.FC = () => {
   } = useAppStore();
 
   const imgInputRef = useRef<HTMLInputElement>(null);
-  const [eraserPopoverOpen, setEraserPopoverOpen] = useState(false);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [penTab, setPenTab] = useState<'tip' | 'settings'>('tip');
 
-  const ERASER_SIZE_PRESETS = [8, 14, 22, 34, 48];
-
-  const renderToggleSwitch = (checked: boolean, onChange: () => void, label: string) => (
-    <button
-      type="button"
-      onClick={onChange}
-      className="w-full px-3 py-2 flex items-center justify-between gap-3 text-[12px] font-medium hover:bg-white/5 transition rounded-xl"
-    >
-      <span className="text-left leading-tight">{label}</span>
-      <span
-        className={`relative w-10 h-6 rounded-full transition-colors shrink-0 ${
-          checked ? 'bg-emerald-500' : 'bg-white/20 dark:bg-white/15'
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-            checked ? 'translate-x-4.5 left-0.5' : 'left-0.5'
-          }`}
-          style={{ transform: checked ? 'translateX(16px)' : 'translateX(0)' }}
-        />
-      </span>
-    </button>
-  );
+  const effectiveDock = dock ?? settings.toolbarDock;
+  const isVertical = effectiveDock === 'left' || effectiveDock === 'right';
 
   const mainTools: Array<{ id: ToolType; icon: React.ComponentType<{ className?: string }>; label: string }> = [
     { id: 'lasso', icon: Lasso, label: 'Lasso' },
@@ -127,300 +129,512 @@ export const Toolbar: React.FC = () => {
     toast('Image inserted', 'success');
   };
 
-  const renderContextBar = () => {
+  const renderToggleSwitch = (checked: boolean, onChange: () => void, label: string) => (
+    <button
+      type="button"
+      onClick={onChange}
+      className="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-[12px] font-medium hover:bg-white/6 transition"
+    >
+      <span className="text-left leading-tight text-white/90">{label}</span>
+      <span
+        className={`relative w-10 h-6 rounded-full transition-colors shrink-0 ${
+          checked ? 'bg-emerald-500' : 'bg-white/20'
+        }`}
+      >
+        <span
+          className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform"
+          style={{ transform: checked ? 'translateX(16px)' : 'translateX(0)' }}
+        />
+      </span>
+    </button>
+  );
+
+  // Format mm readout matching the pen popover screenshot
+  const penMmLabel = (() => {
+    const preset = PEN_SIZE_PRESETS.find((p) => Math.abs(p.px - tools.penSize) < 0.25);
+    if (preset) return preset.label;
+    return `${(tools.penSize * 0.32).toFixed(2)}mm`;
+  })();
+
+  // Keep very dark ink colors (like #181B22) clearly visible as crisp white inside the dark preview card
+  const previewStrokeColor = (() => {
+    const hex = tools.penColor.replace('#', '');
+    if (hex.length !== 6) return tools.penColor;
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum < 0.22 ? '#F8FAFC' : tools.penColor;
+  })();
+
+  const renderPopoverBody = () => {
+    /* ---------- PEN TOOL POPOVER (exact layout from user's reference figure) ---------- */
     if (tools.activeTool === 'pen') {
+      const nibs: Array<{ id: PenKind; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+        { id: 'ballpoint', label: 'Ballpoint', icon: Pen },
+        { id: 'fountain', label: 'Fountain', icon: Feather },
+        { id: 'brush', label: 'Brush', icon: Brush },
+        { id: 'pencil', label: 'Pencil', icon: Pencil },
+      ];
       return (
-        <div className="flex items-center gap-3 flex-wrap justify-center">
-          {/* Pen nib kind */}
-          <div className="flex items-center bg-black/5 dark:bg-white/8 p-0.5 rounded-xl">
-            {([
-              { id: 'fountain', label: 'Fountain' },
-              { id: 'ballpoint', label: 'Ballpoint' },
-              { id: 'brush', label: 'Brush' },
-              { id: 'pencil', label: 'Pencil' },
-            ] as Array<{ id: PenKind; label: string }>).map((k) => (
-              <button
-                key={k.id}
-                onClick={() => updateTools({ penKind: k.id })}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                  tools.penKind === k.id
-                    ? 'bg-white dark:bg-studio-elevated shadow-sm text-studio-accent'
-                    : 'text-ink-muted hover:text-ink dark:hover:text-white'
-                }`}
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="w-px h-5 bg-black/10 dark:bg-white/15" />
-
-          {/* Color presets + picker */}
-          <div className="flex items-center gap-1.5">
-            {tools.penColorPresets.map((c) => (
-              <button
-                key={c}
-                onClick={() => updateTools({ penColor: c })}
-                className={`w-6 h-6 rounded-full border border-black/15 transition-transform ${
-                  tools.penColor.toLowerCase() === c.toLowerCase() ? 'ring-2 ring-offset-1 ring-studio-accent scale-110' : 'hover:scale-105'
-                }`}
-                style={{ backgroundColor: c }}
-                aria-label={`Color ${c}`}
-              />
-            ))}
-            <label className="relative w-6 h-6 rounded-full border border-dashed border-black/25 dark:border-white/30 flex items-center justify-center cursor-pointer overflow-hidden" title="Custom color">
-              <span className="text-[11px] font-bold text-ink-muted">+</span>
-              <input
-                type="color"
-                value={tools.penColor}
-                onChange={(e) => updateTools({ penColor: e.target.value })}
-                className="opacity-0 absolute inset-0 cursor-pointer"
-              />
-            </label>
-          </div>
-
-          <div className="w-px h-5 bg-black/10 dark:bg-white/15" />
-
-          {/* Size presets + slider */}
-          <div className="flex items-center gap-1.5">
-            {tools.penSizePresets.map((sz) => (
-              <button
-                key={sz}
-                onClick={() => updateTools({ penSize: sz })}
-                className={`w-7 h-7 rounded-lg flex items-center justify-center transition ${
-                  Math.abs(tools.penSize - sz) < 0.2 ? 'bg-studio-accent-soft dark:bg-studio-accent/25 ring-1 ring-studio-accent' : 'hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
-                title={`${sz}px`}
-              >
-                <span
-                  className="rounded-full bg-ink dark:bg-white"
-                  style={{ width: `${Math.min(16, sz * 2 + 2)}px`, height: `${Math.min(16, sz * 2 + 2)}px` }}
-                />
-              </button>
-            ))}
-            <input
-              type="range"
-              min={1}
-              max={18}
-              step={0.5}
-              value={tools.penSize}
-              onChange={(e) => updateTools({ penSize: Number(e.target.value) })}
-              className="w-16 accent-studio-accent"
-              title="Stroke width"
-            />
-          </div>
-
-          <div className="w-px h-5 bg-black/10 dark:bg-white/15 hidden lg:block" />
-
-          {/* Stabilizer & Hold-to-Snap & Pencil physics */}
-          <div className="hidden md:flex items-center gap-2 text-[11px]">
-            <label className="flex items-center gap-1 text-ink-muted">
-              Smooth
-              <input
-                type="range"
-                min={0}
-                max={0.9}
-                step={0.05}
-                value={tools.penSmoothing}
-                onChange={(e) => updateTools({ penSmoothing: Number(e.target.value) })}
-                className="w-12 accent-studio-accent"
-              />
-            </label>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold tracking-tight">Pen Tool</h4>
             <button
-              onClick={() => updateTools({ holdToSnap: !tools.holdToSnap })}
-              className={`px-2 py-1 rounded-lg font-medium flex items-center gap-1 transition ${
-                tools.holdToSnap ? 'bg-studio-accent-soft text-studio-accent dark:bg-studio-accent/25 dark:text-blue-300' : 'bg-black/5 dark:bg-white/10 text-ink-muted'
-              }`}
-              title="Hold still at the end of a stroke to snap into a clean geometric shape"
+              onClick={() => setPopoverOpen(false)}
+              className="px-2 py-0.5 rounded-full text-xs text-white/65 hover:text-white"
             >
-              <Sparkles className="w-3 h-3" /> Snap
+              Done
             </button>
-            <select
-              value={tools.pencilInputMode}
-              onChange={(e) => updateTools({ pencilInputMode: e.target.value as 'auto' | 'pressure' | 'velocity' })}
-              className="px-2 py-1 rounded-lg bg-black/5 dark:bg-white/10 text-[11px] font-medium outline-none"
-              title="Apple Pencil 1st gen uses Pressure; USB-C uses Velocity+Tilt"
+          </div>
+
+          {penTab === 'tip' ? (
+            <>
+              {/* Live Wavy Stroke Preview */}
+              <div className="h-16 rounded-2xl bg-white/8 border border-white/10 flex items-center justify-center px-6">
+                <svg viewBox="0 0 220 50" className="w-full h-11 overflow-visible">
+                  <path
+                    d="M16 32 C 46 6, 76 44, 118 28 C 150 15, 178 36, 204 16"
+                    fill="none"
+                    stroke={previewStrokeColor}
+                    strokeWidth={Math.max(1.5, Math.min(14, tools.penSize * 1.15))}
+                    strokeOpacity={tools.penKind === 'pencil' ? tools.penOpacity * 0.78 : tools.penOpacity}
+                    strokeLinecap="round"
+                    strokeDasharray={tools.penKind === 'pencil' ? '1 0.4' : undefined}
+                  />
+                </svg>
+              </div>
+
+              {/* Circular Nib Selector */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-white/65">Pen</span>
+                  <button
+                    onClick={() => setPenTab('settings')}
+                    className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                    title="Pen settings"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {nibs.map((n) => {
+                    const Icon = n.icon;
+                    const active = tools.penKind === n.id;
+                    return (
+                      <button
+                        key={n.id}
+                        onClick={() => updateTools({ penKind: n.id })}
+                        title={n.label}
+                        className={`w-12 h-12 rounded-full flex items-center justify-center border-2 transition ${
+                          active
+                            ? 'border-blue-400 bg-white text-[#181B22] shadow-lg'
+                            : 'border-white/15 bg-white/12 text-white/85 hover:bg-white/20'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick Colors */}
+              <div className="flex items-center justify-between gap-1.5">
+                {tools.penColorPresets.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => updateTools({ penColor: c })}
+                    className={`w-7 h-7 rounded-full border border-white/25 transition-transform ${
+                      tools.penColor.toLowerCase() === c.toLowerCase() ? 'ring-2 ring-offset-2 ring-offset-[#1C1F26] ring-blue-400 scale-110' : ''
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+                <label
+                  className="relative w-7 h-7 rounded-full border border-dashed border-white/40 flex items-center justify-center cursor-pointer text-xs font-bold text-white/75"
+                  title="Custom color"
+                >
+                  +
+                  <input
+                    type="color"
+                    value={tools.penColor}
+                    onChange={(e) => updateTools({ penColor: e.target.value })}
+                    className="opacity-0 absolute inset-0 cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* 5 Size Presets with mm labels + blue slider */}
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-medium text-white/65">Size</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {PEN_SIZE_PRESETS.map((p) => {
+                    const active = Math.abs(tools.penSize - p.px) < 0.25;
+                    return (
+                      <button
+                        key={p.label}
+                        onClick={() => updateTools({ penSize: p.px })}
+                        className={`py-2 px-0.5 rounded-xl border-2 flex flex-col items-center justify-end gap-1.5 transition ${
+                          active ? 'border-blue-400 bg-white/10' : 'border-transparent hover:bg-white/6'
+                        }`}
+                      >
+                        <span
+                          className="rounded-full bg-white"
+                          style={{ width: `${Math.max(3, Math.min(18, p.px * 1.45))}px`, height: `${Math.max(3, Math.min(18, p.px * 1.45))}px` }}
+                        />
+                        <span className="text-[9.5px] font-medium text-white/80 tabular-nums">{p.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={1}
+                    max={18}
+                    step={0.1}
+                    value={tools.penSize}
+                    onChange={(e) => updateTools({ penSize: Number(e.target.value) })}
+                    className="flex-1 accent-blue-500"
+                  />
+                  <span className="text-[11px] font-mono tabular-nums text-white/75 w-12 text-right">{penMmLabel}</span>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3 py-1">
+              <div className="space-y-1.5 px-1">
+                <div className="flex justify-between text-[11px] text-white/70">
+                  <span>Stabilization (Smoothing)</span>
+                  <span className="font-mono">{Math.round(tools.penSmoothing * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.9}
+                  step={0.05}
+                  value={tools.penSmoothing}
+                  onChange={(e) => updateTools({ penSmoothing: Number(e.target.value) })}
+                  className="w-full accent-blue-500"
+                />
+              </div>
+              <div className="space-y-1.5 px-1">
+                <div className="flex justify-between text-[11px] text-white/70">
+                  <span>Opacity</span>
+                  <span className="font-mono">{Math.round(tools.penOpacity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={1}
+                  step={0.05}
+                  value={tools.penOpacity}
+                  onChange={(e) => updateTools({ penOpacity: Number(e.target.value) })}
+                  className="w-full accent-blue-500"
+                />
+              </div>
+              <div className="rounded-2xl bg-white/6 divide-y divide-white/8 overflow-hidden">
+                {renderToggleSwitch(
+                  tools.holdToSnap,
+                  () => updateTools({ holdToSnap: !tools.holdToSnap }),
+                  'Hold-to-Snap Shapes'
+                )}
+                {renderToggleSwitch(
+                  tools.pencilOnlyMode,
+                  () => updateTools({ pencilOnlyMode: !tools.pencilOnlyMode }),
+                  'Pencil Mode (Fingers Scroll)'
+                )}
+              </div>
+              <div className="px-1 space-y-1.5">
+                <span className="text-[11px] text-white/65 block">Apple Pencil Dynamics</span>
+                <select
+                  value={tools.pencilInputMode}
+                  onChange={(e) => updateTools({ pencilInputMode: e.target.value as 'auto' | 'pressure' | 'velocity' })}
+                  className="w-full px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-medium outline-none border border-white/15"
+                >
+                  <option value="auto" className="text-ink">Auto-Detect (Recommended)</option>
+                  <option value="pressure" className="text-ink">1st Gen (Pressure)</option>
+                  <option value="velocity" className="text-ink">USB-C (Velocity + Tilt)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom 2-tab bar matching reference figure */}
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-white/10 gap-1">
+            <button
+              onClick={() => setPenTab('tip')}
+              className={`py-1.5 rounded-lg flex items-center justify-center transition ${
+                penTab === 'tip' ? 'bg-white/25 text-white' : 'text-white/55 hover:text-white'
+              }`}
+              title="Tip & Size"
             >
-              <option value="auto">Pencil: Auto</option>
-              <option value="pressure">1st Gen (Pressure)</option>
-              <option value="velocity">USB-C (Velocity)</option>
-            </select>
+              <PenTool className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setPenTab('settings')}
+              className={`py-1.5 rounded-lg flex items-center justify-center transition ${
+                penTab === 'settings' ? 'bg-white/25 text-white' : 'text-white/55 hover:text-white'
+              }`}
+              title="Settings"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
           </div>
         </div>
       );
     }
 
+    /* ---------- ERASER TOOL POPOVER ---------- */
+    if (tools.activeTool === 'eraser') {
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <button
+              onClick={() =>
+                updateTools({
+                  eraserSize: 22,
+                  eraserMode: 'pixel',
+                  eraserHighlightOnly: false,
+                  eraserAutoRevert: false,
+                  eraserEraseShapes: true,
+                  eraserEraseTapes: false,
+                })
+              }
+              className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-xs font-semibold transition"
+            >
+              Reset
+            </button>
+            <h4 className="text-sm font-bold tracking-tight">Eraser Tool</h4>
+            <button
+              onClick={() => setPopoverOpen(false)}
+              className="px-2 py-0.5 rounded-full text-xs text-white/65 hover:text-white"
+            >
+              Done
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-white/65 font-medium">
+              <span>Size</span>
+              <span className="font-mono tabular-nums">{tools.eraserSize}px</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {ERASER_SIZE_PRESETS.map((sz) => {
+                const active = Math.abs(tools.eraserSize - sz) < 2;
+                return (
+                  <button
+                    key={sz}
+                    onClick={() => updateTools({ eraserSize: sz })}
+                    className={`h-11 rounded-xl flex items-center justify-center border-2 transition ${
+                      active ? 'border-blue-400 bg-white/10' : 'border-transparent hover:bg-white/8'
+                    }`}
+                  >
+                    <span
+                      className="rounded-full bg-white"
+                      style={{ width: `${Math.max(5, Math.min(26, sz * 0.54))}px`, height: `${Math.max(5, Math.min(26, sz * 0.54))}px` }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="range"
+              min={6}
+              max={64}
+              value={tools.eraserSize}
+              onChange={(e) => updateTools({ eraserSize: Number(e.target.value) })}
+              className="w-full accent-blue-500"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[11px] text-white/65 font-medium">Eraser Type</div>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                { id: 'pixel', label: 'Pixel', icon: '◐' },
+                { id: 'trim', label: 'Trim', icon: '✂' },
+                { id: 'stroke', label: 'Stroke', icon: '╱' },
+              ] as Array<{ id: EraserMode; label: string; icon: string }>).map((m) => {
+                const active = tools.eraserMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => updateTools({ eraserMode: m.id })}
+                    className={`py-3 rounded-2xl border-2 flex flex-col items-center gap-1.5 transition ${
+                      active ? 'border-blue-400 bg-white/12' : 'border-white/8 bg-white/6 hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="w-8 h-8 rounded-full border border-dashed border-amber-200/80 bg-amber-100/20 flex items-center justify-center text-sm font-bold">
+                      {m.icon}
+                    </span>
+                    <span className="text-[11px] font-semibold">{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1 pt-1 border-t border-white/10">
+            <div className="text-[11px] text-white/65 font-medium px-1 mb-1">Options</div>
+            <div className="rounded-2xl bg-white/6 divide-y divide-white/8 overflow-hidden">
+              {renderToggleSwitch(tools.eraserHighlightOnly, () => updateTools({ eraserHighlightOnly: !tools.eraserHighlightOnly }), 'Erase Highlight Only')}
+              {renderToggleSwitch(tools.eraserAutoRevert, () => updateTools({ eraserAutoRevert: !tools.eraserAutoRevert }), 'Auto-select Previous Tool')}
+              {renderToggleSwitch(tools.eraserEraseShapes, () => updateTools({ eraserEraseShapes: !tools.eraserEraseShapes }), 'Erase Shapes')}
+              {renderToggleSwitch(tools.eraserEraseTapes, () => updateTools({ eraserEraseTapes: !tools.eraserEraseTapes }), 'Erase Tapes')}
+            </div>
+          </div>
+
+          <button
+            onClick={() => {
+              if (confirm('Clear everything on the active layer?')) {
+                clearActiveLayer();
+                setPopoverOpen(false);
+              }
+            }}
+            className="w-full py-2 rounded-xl text-xs font-semibold bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 transition"
+          >
+            Clear Active Layer
+          </button>
+        </div>
+      );
+    }
+
+    /* ---------- HIGHLIGHTER POPOVER ---------- */
     if (tools.activeTool === 'highlighter') {
       return (
-        <div className="flex items-center gap-3 flex-wrap justify-center">
-          <div className="flex items-center gap-1.5">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold">Highlighter</h4>
+            <button onClick={() => setPopoverOpen(false)} className="px-2 py-0.5 text-xs text-white/65 hover:text-white">
+              Done
+            </button>
+          </div>
+          <div className="h-14 rounded-2xl bg-white/8 border border-white/10 flex items-center justify-center px-6">
+            <div
+              className="w-full rounded"
+              style={{
+                backgroundColor: tools.highlighterColor,
+                opacity: tools.highlighterOpacity,
+                height: `${Math.max(8, Math.min(34, tools.highlighterSize))}px`,
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
             {tools.highlighterColorPresets.map((c) => (
               <button
                 key={c}
                 onClick={() => updateTools({ highlighterColor: c })}
-                className={`w-6 h-6 rounded-full border border-black/15 ${
-                  tools.highlighterColor === c ? 'ring-2 ring-offset-1 ring-studio-accent scale-110' : ''
+                className={`w-8 h-8 rounded-full border border-white/25 ${
+                  tools.highlighterColor === c ? 'ring-2 ring-offset-2 ring-offset-[#1C1F26] ring-blue-400 scale-110' : ''
                 }`}
                 style={{ backgroundColor: c }}
               />
             ))}
           </div>
-          <label className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-            Size
-            <input
-              type="range"
-              min={8}
-              max={42}
-              value={tools.highlighterSize}
-              onChange={(e) => updateTools({ highlighterSize: Number(e.target.value) })}
-              className="w-20 accent-studio-accent"
-            />
-          </label>
-          <button
-            onClick={() => updateTools({ highlighterStraightLine: !tools.highlighterStraightLine })}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
-              tools.highlighterStraightLine ? 'bg-studio-accent text-white' : 'bg-black/5 dark:bg-white/10 text-ink-muted'
-            }`}
-          >
-            Straight Line
-          </button>
+          <div className="grid grid-cols-5 gap-1">
+            {HIGHLIGHT_SIZE_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                onClick={() => updateTools({ highlighterSize: p.px })}
+                className={`py-2 rounded-xl border-2 text-[10px] font-semibold transition ${
+                  Math.abs(tools.highlighterSize - p.px) <= 3 ? 'border-blue-400 bg-white/10' : 'border-transparent hover:bg-white/6'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="range"
+            min={8}
+            max={44}
+            value={tools.highlighterSize}
+            onChange={(e) => updateTools({ highlighterSize: Number(e.target.value) })}
+            className="w-full accent-blue-500"
+          />
+          <div className="rounded-2xl bg-white/6 overflow-hidden">
+            {renderToggleSwitch(
+              tools.highlighterStraightLine,
+              () => updateTools({ highlighterStraightLine: !tools.highlighterStraightLine }),
+              'Draw Straight Lines'
+            )}
+          </div>
         </div>
       );
     }
 
-    if (tools.activeTool === 'eraser') {
-      return (
-        <div className="flex items-center gap-2.5 flex-wrap justify-center relative">
-          {/* Quick 5 circular size dots (exact radius preview!) */}
-          <div className="flex items-center gap-1 bg-black/5 dark:bg-white/8 px-1.5 py-1 rounded-xl">
-            {ERASER_SIZE_PRESETS.map((sz) => (
-              <button
-                key={sz}
-                onClick={() => updateTools({ eraserSize: sz })}
-                className={`w-7 h-7 rounded-lg flex items-center justify-center transition border ${
-                  Math.abs(tools.eraserSize - sz) < 2
-                    ? 'border-rt-accent bg-studio-accent-soft dark:bg-rt-accent/20'
-                    : 'border-transparent hover:bg-black/5 dark:hover:bg-white/10'
-                }`}
-                title={`Eraser size ${sz}px`}
-              >
-                <span
-                  className="rounded-full bg-ink dark:bg-white"
-                  style={{ width: `${Math.max(4, Math.min(18, sz * 0.36))}px`, height: `${Math.max(4, Math.min(18, sz * 0.36))}px` }}
-                />
-              </button>
-            ))}
-          </div>
-
-          {/* Type switcher */}
-          <div className="flex items-center bg-black/5 dark:bg-white/8 p-0.5 rounded-xl">
-            {([
-              { id: 'pixel', label: 'Pixel' },
-              { id: 'trim', label: 'Trim' },
-              { id: 'stroke', label: 'Stroke' },
-            ] as Array<{ id: EraserMode; label: string }>).map((m) => (
-              <button
-                key={m.id}
-                onClick={() => updateTools({ eraserMode: m.id })}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                  tools.eraserMode === m.id
-                    ? 'bg-white dark:bg-studio-elevated shadow-sm text-studio-accent dark:text-rt-accent-dark'
-                    : 'text-ink-muted'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Full Eraser Options Popover Trigger */}
-          <button
-            onClick={() => setEraserPopoverOpen((v) => !v)}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition ${
-              eraserPopoverOpen
-                ? 'bg-rt-navy text-white dark:bg-rt-accent-dark dark:text-rt-navy'
-                : 'bg-black/5 dark:bg-white/10 hover:bg-black/10'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Options
-          </button>
-
-          <button
-            onClick={() => {
-              if (confirm('Clear everything on the active layer?')) clearActiveLayer();
-            }}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
-          >
-            Clear Layer
-          </button>
-        </div>
-      );
-    }
-
+    /* ---------- SHAPES POPOVER ---------- */
     if (tools.activeTool === 'shape') {
       const shapes: Array<{ id: ShapeKind; icon: React.ComponentType<{ className?: string }>; label: string }> = [
         { id: 'line', icon: Minus, label: 'Line' },
         { id: 'arrow', icon: ArrowRight, label: 'Arrow' },
-        { id: 'double-arrow', icon: ArrowUpRight, label: 'Double Arrow' },
+        { id: 'double-arrow', icon: ArrowUpRight, label: 'Double' },
         { id: 'rect', icon: Square, label: 'Rect' },
-        { id: 'rounded-rect', icon: Square, label: 'Rounded' },
+        { id: 'rounded-rect', icon: Square, label: 'Round' },
         { id: 'ellipse', icon: Circle, label: 'Ellipse' },
-        { id: 'triangle', icon: Triangle, label: 'Triangle' },
+        { id: 'triangle', icon: Triangle, label: 'Tri' },
         { id: 'diamond', icon: Diamond, label: 'Diamond' },
         { id: 'star', icon: Star, label: 'Star' },
       ];
       return (
-        <div className="flex items-center gap-2.5 flex-wrap justify-center">
-          <div className="flex items-center gap-0.5 bg-black/5 dark:bg-white/8 p-0.5 rounded-xl">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold">Shapes Tool</h4>
+            <button onClick={() => setPopoverOpen(false)} className="px-2 py-0.5 text-xs text-white/65 hover:text-white">
+              Done
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
             {shapes.map((sh) => {
               const Icon = sh.icon;
               return (
                 <button
                   key={sh.id}
                   onClick={() => updateTools({ shapeKind: sh.id })}
-                  className={`p-1.5 rounded-lg transition ${
-                    tools.shapeKind === sh.id ? 'bg-studio-accent text-white' : 'text-ink-muted hover:bg-black/5'
+                  className={`py-2.5 rounded-xl border-2 flex flex-col items-center gap-1 text-[10.5px] font-semibold transition ${
+                    tools.shapeKind === sh.id ? 'border-blue-400 bg-white/12' : 'border-white/8 bg-white/6 hover:bg-white/10'
                   }`}
-                  title={sh.label}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-4 h-4" />
+                  {sh.label}
                 </button>
               );
             })}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center justify-between gap-1.5">
             {EXTRA_COLORS.slice(0, 6).map((c) => (
               <button
                 key={c}
                 onClick={() => updateTools({ shapeColor: c })}
-                className={`w-5 h-5 rounded-full border border-black/15 ${
-                  tools.shapeColor === c ? 'ring-2 ring-offset-1 ring-studio-accent' : ''
+                className={`w-7 h-7 rounded-full border border-white/25 ${
+                  tools.shapeColor === c ? 'ring-2 ring-offset-2 ring-offset-[#1C1F26] ring-blue-400' : ''
                 }`}
                 style={{ backgroundColor: c }}
               />
             ))}
           </div>
-          <button
-            onClick={() => updateTools({ shapeFillColor: tools.shapeFillColor ? null : tools.shapeColor })}
-            className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
-              tools.shapeFillColor ? 'bg-studio-accent-soft text-studio-accent' : 'bg-black/5 dark:bg-white/10 text-ink-muted'
-            }`}
-          >
-            {tools.shapeFillColor ? 'Fill: On' : 'Fill: Off'}
-          </button>
-          <button
-            onClick={() => updateTools({ shapeDashed: !tools.shapeDashed })}
-            className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
-              tools.shapeDashed ? 'bg-studio-accent-soft text-studio-accent' : 'bg-black/5 dark:bg-white/10 text-ink-muted'
-            }`}
-          >
-            Dashed
-          </button>
+          <div className="rounded-2xl bg-white/6 divide-y divide-white/8 overflow-hidden">
+            {renderToggleSwitch(
+              Boolean(tools.shapeFillColor),
+              () => updateTools({ shapeFillColor: tools.shapeFillColor ? null : tools.shapeColor }),
+              'Fill Shape'
+            )}
+            {renderToggleSwitch(
+              tools.shapeDashed,
+              () => updateTools({ shapeDashed: !tools.shapeDashed }),
+              'Dashed Border'
+            )}
+          </div>
         </div>
       );
     }
 
+    /* ---------- TAPE POPOVER ---------- */
     if (tools.activeTool === 'tape') {
       const styles: Array<{ id: TapeStyle; label: string; bg: string }> = [
         { id: 'striped-indigo', label: 'Indigo', bg: '#3B5CF0' },
@@ -431,106 +645,127 @@ export const Toolbar: React.FC = () => {
         { id: 'solid-slate', label: 'Slate', bg: '#475569' },
       ];
       return (
-        <div className="flex items-center gap-2.5 flex-wrap justify-center text-[11px]">
-          <span className="text-ink-muted">Drag across answers to mask · Tap to peek:</span>
-          {styles.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => updateTools({ tapeStyle: s.id })}
-              className={`w-6 h-5 rounded border border-black/15 ${
-                tools.tapeStyle === s.id ? 'ring-2 ring-offset-1 ring-studio-accent' : ''
-              }`}
-              style={{ backgroundColor: s.bg }}
-              title={s.label}
-            />
-          ))}
-          <button
-            onClick={() => setAllTapesRevealed(false)}
-            className="px-2 py-1 rounded-lg bg-black/5 dark:bg-white/10 font-semibold hover:bg-black/10"
-          >
-            Hide All
-          </button>
-          <button
-            onClick={() => setAllTapesRevealed(true)}
-            className="px-2 py-1 rounded-lg bg-black/5 dark:bg-white/10 font-semibold hover:bg-black/10"
-          >
-            Reveal All
-          </button>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold">Study Tape</h4>
+            <button onClick={() => setPopoverOpen(false)} className="px-2 py-0.5 text-xs text-white/65 hover:text-white">
+              Done
+            </button>
+          </div>
+          <p className="text-[11px] text-white/65">Drag across answers to mask them. Tap a strip anytime to peek.</p>
+          <div className="grid grid-cols-3 gap-2">
+            {styles.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => updateTools({ tapeStyle: s.id })}
+                className={`h-10 rounded-xl border-2 text-[11px] font-semibold ${
+                  tools.tapeStyle === s.id ? 'border-blue-400 scale-105' : 'border-white/15'
+                }`}
+                style={{ backgroundColor: s.bg }}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={() => setAllTapesRevealed(false)} className="py-2 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-semibold">
+              Hide All
+            </button>
+            <button onClick={() => setAllTapesRevealed(true)} className="py-2 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-semibold">
+              Reveal All
+            </button>
+          </div>
         </div>
       );
     }
 
+    /* ---------- TEXT POPOVER ---------- */
     if (tools.activeTool === 'text') {
       return (
-        <div className="flex items-center gap-2.5 text-[11px]">
-          <span className="text-ink-muted">Tap anywhere on the page to place a text box</span>
-          <select
-            value={tools.textFontFamily}
-            onChange={(e) => updateTools({ textFontFamily: e.target.value as 'sans' | 'serif' | 'hand' | 'mono' })}
-            className="px-2 py-1 rounded-lg bg-black/5 dark:bg-white/10 font-medium"
-          >
-            <option value="sans">Sans</option>
-            <option value="serif">Serif</option>
-            <option value="hand">Handwriting</option>
-            <option value="mono">Mono</option>
-          </select>
-          <input
-            type="number"
-            min={10}
-            max={64}
-            value={tools.textFontSize}
-            onChange={(e) => updateTools({ textFontSize: Number(e.target.value) })}
-            className="w-14 px-2 py-1 rounded-lg bg-black/5 dark:bg-white/10"
-          />
-          <input
-            type="color"
-            value={tools.textColor}
-            onChange={(e) => updateTools({ textColor: e.target.value })}
-            className="w-6 h-6 rounded cursor-pointer"
-          />
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold">Text Tool</h4>
+            <button onClick={() => setPopoverOpen(false)} className="px-2 py-0.5 text-xs text-white/65 hover:text-white">
+              Done
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {(['sans', 'serif', 'hand', 'mono'] as const).map((fam) => (
+              <button
+                key={fam}
+                onClick={() => updateTools({ textFontFamily: fam })}
+                className={`py-2 rounded-xl border-2 text-xs font-semibold capitalize ${
+                  tools.textFontFamily === fam ? 'border-blue-400 bg-white/12' : 'border-white/10 bg-white/6'
+                }`}
+              >
+                {fam}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              min={10}
+              max={56}
+              value={tools.textFontSize}
+              onChange={(e) => updateTools({ textFontSize: Number(e.target.value) })}
+              className="flex-1 accent-blue-500"
+            />
+            <span className="font-mono text-xs tabular-nums">{tools.textFontSize}px</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            {['#181B22', '#2F5AF0', '#DC2626', '#059669', '#D97706', '#FFFFFF'].map((c) => (
+              <button
+                key={c}
+                onClick={() => updateTools({ textColor: c })}
+                className={`w-7 h-7 rounded-full border border-white/25 ${
+                  tools.textColor === c ? 'ring-2 ring-blue-400' : ''
+                }`}
+                style={{ backgroundColor: c }}
+              />
+            ))}
+          </div>
         </div>
       );
     }
 
+    /* ---------- LASER POPOVER ---------- */
     if (tools.activeTool === 'laser') {
       return (
-        <div className="flex items-center gap-2.5 text-[11px]">
-          <button
-            onClick={() => updateTools({ laserMode: 'trail' })}
-            className={`px-2.5 py-1 rounded-lg font-semibold ${tools.laserMode === 'trail' ? 'bg-rose-500 text-white' : 'bg-black/5 dark:bg-white/10'}`}
-          >
-            Fading Trail
-          </button>
-          <button
-            onClick={() => updateTools({ laserMode: 'dot' })}
-            className={`px-2.5 py-1 rounded-lg font-semibold ${tools.laserMode === 'dot' ? 'bg-rose-500 text-white' : 'bg-black/5 dark:bg-white/10'}`}
-          >
-            Presenter Dot
-          </button>
-          {['#EF4444', '#2F5AF0', '#10B981', '#F59E0B'].map((c) => (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="w-10" />
+            <h4 className="text-sm font-bold">Laser Pointer</h4>
+            <button onClick={() => setPopoverOpen(false)} className="px-2 py-0.5 text-xs text-white/65 hover:text-white">
+              Done
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
             <button
-              key={c}
-              onClick={() => updateTools({ laserColor: c })}
-              className={`w-5 h-5 rounded-full ${tools.laserColor === c ? 'ring-2 ring-offset-1 ring-ink/40' : ''}`}
-              style={{ backgroundColor: c }}
-            />
-          ))}
-        </div>
-      );
-    }
-
-    if (tools.activeTool === 'audio-jump') {
-      return (
-        <div className="text-[11px] text-ink-muted">
-          Tap any handwritten stroke recorded during a lecture to jump straight to that moment in the audio!
-        </div>
-      );
-    }
-
-    if (tools.activeTool === 'lasso') {
-      return (
-        <div className="text-[11px] text-ink-muted">
-          Circle around ink, shapes, text boxes, stickers, or tape to move, resize, recolor, duplicate, or move across layers.
+              onClick={() => updateTools({ laserMode: 'trail' })}
+              className={`py-2 rounded-xl border-2 text-xs font-semibold ${tools.laserMode === 'trail' ? 'border-rose-400 bg-rose-500/25' : 'border-white/10 bg-white/6'}`}
+            >
+              Fading Trail
+            </button>
+            <button
+              onClick={() => updateTools({ laserMode: 'dot' })}
+              className={`py-2 rounded-xl border-2 text-xs font-semibold ${tools.laserMode === 'dot' ? 'border-rose-400 bg-rose-500/25' : 'border-white/10 bg-white/6'}`}
+            >
+              Presenter Dot
+            </button>
+          </div>
+          <div className="flex items-center justify-around">
+            {['#EF4444', '#2F5AF0', '#10B981', '#F59E0B'].map((c) => (
+              <button
+                key={c}
+                onClick={() => updateTools({ laserColor: c })}
+                className={`w-8 h-8 rounded-full border border-white/30 ${tools.laserColor === c ? 'ring-2 ring-offset-2 ring-offset-[#1C1F26] ring-white' : ''}`}
+                style={{ backgroundColor: c }}
+              />
+            ))}
+          </div>
         </div>
       );
     }
@@ -538,11 +773,11 @@ export const Toolbar: React.FC = () => {
     return null;
   };
 
-  const isVertical = settings.toolbarDock === 'left' || settings.toolbarDock === 'right';
-  const contextBar = renderContextBar();
+  // Quick 3 favorite color dots on the rail (matching user's screenshot!)
+  const quickRailColors = tools.penColorPresets.slice(0, 3);
 
   return (
-    <div className={`flex flex-col items-center gap-1.5 z-30 ${isVertical ? 'w-auto' : 'w-full px-3'}`}>
+    <div className={`relative flex flex-col items-center z-30 ${isVertical ? 'w-auto' : 'w-full px-3'}`}>
       <input
         ref={imgInputRef}
         type="file"
@@ -555,45 +790,49 @@ export const Toolbar: React.FC = () => {
         }}
       />
 
-      {/* Primary glassmorphic tool bar */}
+      {/* Single Ultra-Compact Glassmorphic Tool Rail (zero permanent 2nd row!) */}
       <div
-        className={`glass-panel border border-black/10 dark:border-white/12 shadow-toolbar rounded-2xl p-1 flex ${
-          isVertical ? 'flex-col' : 'flex-row flex-wrap justify-center max-w-full'
+        className={`glass-panel border border-black/10 dark:border-white/12 shadow-toolbar rounded-2xl p-1.5 flex ${
+          isVertical ? 'flex-col' : 'flex-row overflow-x-auto max-w-full'
         } items-center gap-0.5 thin-scroll`}
       >
         {mainTools.map((t) => {
           const Icon = t.icon;
           const active = tools.activeTool === t.id;
+          const hasPopover = POPOVER_TOOLS.includes(t.id);
           return (
             <button
               key={t.id}
               onClick={() => {
-                if (t.id === 'eraser' && tools.activeTool === 'eraser') {
-                  setEraserPopoverOpen((v) => !v);
+                if (active && hasPopover) {
+                  setPopoverOpen((v) => !v);
                 } else {
                   updateTools({ activeTool: t.id });
-                  setEraserPopoverOpen(false);
+                  setPopoverOpen(false);
                 }
               }}
-              className={`shrink-0 px-2 py-1.5 rounded-xl flex items-center gap-1.5 text-[11px] font-semibold transition ${
+              className={`relative shrink-0 ${isVertical ? 'w-10 h-10 justify-center' : 'px-2.5 py-2'} rounded-xl flex items-center gap-1.5 text-[11px] font-semibold transition ${
                 active
-                  ? 'bg-studio-accent text-white dark:bg-rt-accent-dark dark:text-rt-navy shadow-sm'
+                  ? 'bg-studio-accent text-white shadow-sm'
                   : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
               }`}
-              title={t.id === 'eraser' ? 'Eraser (tap again for options)' : t.label}
+              title={hasPopover ? `${t.label} (tap again to customize)` : t.label}
             >
               <Icon className="w-4 h-4" />
-              {!isVertical && <span className="hidden 2xl:inline">{t.label}</span>}
+              {!isVertical && <span className="hidden xl:inline">{t.label}</span>}
+              {active && hasPopover && (
+                <span className="w-1.5 h-1.5 rounded-full bg-white/90 absolute bottom-1 right-1" />
+              )}
             </button>
           );
         })}
 
-        <div className={`${isVertical ? 'w-6 h-px my-0.5' : 'w-px h-6 mx-0.5'} bg-black/10 dark:bg-white/12 shrink-0`} />
+        <div className={`${isVertical ? 'w-6 h-px my-1' : 'w-px h-6 mx-0.5'} bg-black/10 dark:bg-white/12 shrink-0`} />
 
         {/* Insert Image */}
         <button
           onClick={() => imgInputRef.current?.click()}
-          className="shrink-0 p-2 rounded-xl text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10"
+          className={`shrink-0 ${isVertical ? 'w-10 h-9 flex items-center justify-center' : 'p-2'} rounded-xl text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10`}
           title="Insert image from Photos or camera"
         >
           <ImageIcon className="w-4 h-4" />
@@ -602,7 +841,7 @@ export const Toolbar: React.FC = () => {
         {/* Stickers / Elements */}
         <button
           onClick={() => setModal('stickers')}
-          className="shrink-0 p-2 rounded-xl text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10"
+          className={`shrink-0 ${isVertical ? 'w-10 h-9 flex items-center justify-center' : 'p-2'} rounded-xl text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10`}
           title="Stickers & Elements"
         >
           <Sticker className="w-4 h-4" />
@@ -611,7 +850,7 @@ export const Toolbar: React.FC = () => {
         {/* Ruler */}
         <button
           onClick={() => updateSettings({ showRuler: !settings.showRuler })}
-          className={`shrink-0 p-2 rounded-xl transition ${
+          className={`shrink-0 ${isVertical ? 'w-10 h-9 flex items-center justify-center' : 'p-2'} rounded-xl transition ${
             settings.showRuler
               ? 'bg-studio-accent-soft text-studio-accent dark:bg-studio-accent/25 dark:text-blue-300'
               : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
@@ -624,7 +863,7 @@ export const Toolbar: React.FC = () => {
         {/* Zoom Writing Box */}
         <button
           onClick={() => updateSettings({ showZoomWindow: !settings.showZoomWindow })}
-          className={`shrink-0 p-2 rounded-xl transition ${
+          className={`shrink-0 ${isVertical ? 'w-10 h-9 flex items-center justify-center' : 'p-2'} rounded-xl transition ${
             settings.showZoomWindow
               ? 'bg-studio-accent-soft text-studio-accent dark:bg-studio-accent/25 dark:text-blue-300'
               : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
@@ -637,7 +876,7 @@ export const Toolbar: React.FC = () => {
         {/* Audio Recording Quick Button */}
         <button
           onClick={() => setInspectorTab('audio')}
-          className={`shrink-0 p-2 rounded-xl transition flex items-center gap-1 ${
+          className={`shrink-0 ${isVertical ? 'w-10 h-9 flex items-center justify-center' : 'p-2'} rounded-xl transition flex items-center gap-1 ${
             recording.active
               ? 'bg-rose-500 text-white animate-pulse-rec'
               : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
@@ -647,156 +886,67 @@ export const Toolbar: React.FC = () => {
           <Mic className="w-4 h-4" />
         </button>
 
-        <div className={`${isVertical ? 'w-6 h-px my-0.5' : 'w-px h-6 mx-0.5'} bg-black/10 dark:bg-white/12 shrink-0`} />
+        <div className={`${isVertical ? 'w-6 h-px my-1' : 'w-px h-6 mx-0.5'} bg-black/10 dark:bg-white/12 shrink-0`} />
 
-        {/* Apple Pencil Only (Palm Rejection) */}
+        {/* 3 Quick Favorite Ink Color Dots (one-tap switch right on rail!) */}
+        <div className={`flex ${isVertical ? 'flex-col gap-2 py-1' : 'flex-row gap-1.5 px-1'} items-center shrink-0`}>
+          {quickRailColors.map((c) => {
+            const active = tools.penColor.toLowerCase() === c.toLowerCase();
+            return (
+              <button
+                key={c}
+                onClick={() => {
+                  updateTools({ penColor: c, activeTool: tools.activeTool === 'eraser' ? 'pen' : tools.activeTool });
+                  setPopoverOpen(false);
+                }}
+                className={`w-6 h-6 rounded-full border border-black/20 dark:border-white/25 transition-transform ${
+                  active ? 'ring-2 ring-offset-1 ring-studio-accent scale-110' : 'hover:scale-105'
+                }`}
+                style={{ backgroundColor: c }}
+                aria-label={`Select color ${c}`}
+              />
+            );
+          })}
+        </div>
+
+        <div className={`${isVertical ? 'w-6 h-px my-1' : 'w-px h-6 mx-0.5'} bg-black/10 dark:bg-white/12 shrink-0`} />
+
+        {/* Apple Pencil Only Toggle (fingers scroll smoothly up & down when ON!) */}
         <button
           onClick={() => {
             const next = !tools.pencilOnlyMode;
             updateTools({ pencilOnlyMode: next });
-            toast(next ? 'Apple Pencil Only ON (fingers scroll & pan)' : 'Touch drawing enabled', 'info');
+            toast(next ? 'Pencil Mode ON (fingers scroll & zoom)' : 'Touch drawing enabled', 'info');
           }}
-          className={`shrink-0 px-2 py-2 rounded-xl flex items-center gap-1 text-[11px] font-semibold transition ${
+          className={`shrink-0 ${isVertical ? 'w-10 h-10 justify-center' : 'px-2 py-2'} rounded-xl flex items-center gap-1 text-[11px] font-semibold transition ${
             tools.pencilOnlyMode
               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/40'
               : 'text-ink-muted dark:text-slate-300 hover:bg-black/6 dark:hover:bg-white/10'
           }`}
-          title="Palm rejection: draw only with Apple Pencil; fingers pan and zoom"
+          title="Pencil Mode: Apple Pencil draws; fingers scroll up/down & zoom"
         >
           <MousePointerClick className="w-4 h-4" />
           {!isVertical && <span className="hidden lg:inline">{tools.pencilOnlyMode ? 'Pencil' : 'Touch'}</span>}
         </button>
       </div>
 
-      {/* Contextual Secondary Strip */}
-      {contextBar && !isVertical && (
-        <div className="glass-panel border border-black/8 dark:border-white/10 shadow-sm rounded-2xl px-3.5 py-1.5 max-w-full overflow-x-auto thin-scroll animate-fade-in-up">
-          {contextBar}
-        </div>
-      )}
-
-      {/* Rich Eraser Tool Popover (Size Circles + Pixel/Trim/Stroke + Toggles) */}
-      {eraserPopoverOpen && tools.activeTool === 'eraser' && (
+      {/* Floating Dark Popover Panel (opens right beside the left rail in portrait, or below bar in landscape!) */}
+      {popoverOpen && POPOVER_TOOLS.includes(tools.activeTool) && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setEraserPopoverOpen(false)} />
+          <div className="fixed inset-0 z-40" onClick={() => setPopoverOpen(false)} />
           <div
-            style={{ backgroundColor: 'rgba(24, 27, 34, 0.96)' }}
-            className="fixed top-28 left-1/2 -translate-x-1/2 z-50 w-[308px] rounded-3xl text-white border border-white/15 shadow-popover backdrop-blur-2xl p-4 space-y-4 animate-fade-in-up"
+            style={{ backgroundColor: 'rgba(28, 31, 38, 0.96)' }}
+            className={`fixed z-50 w-[304px] rounded-3xl text-white border border-white/15 shadow-popover backdrop-blur-2xl p-4 animate-fade-in-up ${
+              effectiveDock === 'left'
+                ? 'left-[66px] top-20'
+                : effectiveDock === 'right'
+                  ? 'right-[66px] top-20'
+                  : effectiveDock === 'bottom'
+                    ? 'bottom-20 left-1/2 -translate-x-1/2'
+                    : 'top-28 left-1/2 -translate-x-1/2'
+            }`}
           >
-            <div className="flex items-center justify-between">
-              <button
-                onClick={() =>
-                  updateTools({
-                    eraserSize: 22,
-                    eraserMode: 'pixel',
-                    eraserHighlightOnly: false,
-                    eraserAutoRevert: false,
-                    eraserEraseShapes: true,
-                    eraserEraseTapes: false,
-                  })
-                }
-                className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-xs font-semibold transition"
-              >
-                Reset
-              </button>
-              <h4 className="text-sm font-bold tracking-tight">Eraser Tool</h4>
-              <button
-                onClick={() => setEraserPopoverOpen(false)}
-                className="px-2.5 py-1 rounded-full text-xs text-white/70 hover:text-white"
-              >
-                Done
-              </button>
-            </div>
-
-            {/* 5 Circular Size Presets */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/65 font-medium">
-                <span>Size</span>
-                <span className="font-mono tabular-nums">{tools.eraserSize}px</span>
-              </div>
-              <div className="grid grid-cols-5 gap-2">
-                {ERASER_SIZE_PRESETS.map((sz) => {
-                  const active = Math.abs(tools.eraserSize - sz) < 2;
-                  return (
-                    <button
-                      key={sz}
-                      onClick={() => updateTools({ eraserSize: sz })}
-                      className={`h-11 rounded-xl flex items-center justify-center border-2 transition ${
-                        active ? 'border-blue-400 bg-white/10' : 'border-transparent hover:bg-white/8'
-                      }`}
-                    >
-                      <span
-                        className="rounded-full bg-white"
-                        style={{ width: `${Math.max(5, Math.min(26, sz * 0.54))}px`, height: `${Math.max(5, Math.min(26, sz * 0.54))}px` }}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-              <input
-                type="range"
-                min={6}
-                max={64}
-                value={tools.eraserSize}
-                onChange={(e) => updateTools({ eraserSize: Number(e.target.value) })}
-                className="w-full accent-blue-400"
-              />
-            </div>
-
-            {/* 3 Eraser Type Cards */}
-            <div className="space-y-2">
-              <div className="text-[11px] text-white/65 font-medium">Eraser Type</div>
-              <div className="grid grid-cols-3 gap-2">
-                {([
-                  { id: 'pixel', label: 'Pixel', icon: '◐' },
-                  { id: 'trim', label: 'Trim', icon: '✂' },
-                  { id: 'stroke', label: 'Stroke', icon: '╱' },
-                ] as Array<{ id: EraserMode; label: string; icon: string }>).map((m) => {
-                  const active = tools.eraserMode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      onClick={() => updateTools({ eraserMode: m.id })}
-                      className={`py-3 rounded-2xl border-2 flex flex-col items-center gap-1.5 transition ${
-                        active ? 'border-blue-400 bg-white/12' : 'border-white/8 bg-white/5 hover:bg-white/10'
-                      }`}
-                    >
-                      <span className="w-8 h-8 rounded-full border border-dashed border-amber-200/80 bg-amber-100/20 flex items-center justify-center text-sm font-bold">
-                        {m.icon}
-                      </span>
-                      <span className="text-[11px] font-semibold">{m.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Options Switches */}
-            <div className="space-y-1 pt-1 border-t border-white/10">
-              <div className="text-[11px] text-white/65 font-medium px-1 mb-1">Options</div>
-              <div className="rounded-2xl bg-white/6 divide-y divide-white/8 overflow-hidden">
-                {renderToggleSwitch(
-                  tools.eraserHighlightOnly,
-                  () => updateTools({ eraserHighlightOnly: !tools.eraserHighlightOnly }),
-                  'Erase Highlight Only'
-                )}
-                {renderToggleSwitch(
-                  tools.eraserAutoRevert,
-                  () => updateTools({ eraserAutoRevert: !tools.eraserAutoRevert }),
-                  'Auto-select Previous Tool'
-                )}
-                {renderToggleSwitch(
-                  tools.eraserEraseShapes,
-                  () => updateTools({ eraserEraseShapes: !tools.eraserEraseShapes }),
-                  'Erase Shapes'
-                )}
-                {renderToggleSwitch(
-                  tools.eraserEraseTapes,
-                  () => updateTools({ eraserEraseTapes: !tools.eraserEraseTapes }),
-                  'Erase Tapes'
-                )}
-              </div>
-            </div>
+            {renderPopoverBody()}
           </div>
         </>
       )}

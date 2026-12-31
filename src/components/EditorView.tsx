@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -24,6 +24,25 @@ import { CanvasStage } from './CanvasStage';
 import { Toolbar } from './Toolbar';
 import { InspectorDrawer } from './InspectorDrawer';
 import { ZoomWindow } from './ZoomWindow';
+import { PAPER_THEMES } from '../lib/templates';
+
+function useIsPortrait(): boolean {
+  const [portrait, setPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(orientation: portrait)');
+    const update = () => setPortrait(mq.matches || window.innerHeight > window.innerWidth);
+    update();
+    mq.addEventListener('change', update);
+    window.addEventListener('resize', update);
+    return () => {
+      mq.removeEventListener('change', update);
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+  return portrait;
+}
 
 export const EditorView: React.FC = () => {
   const {
@@ -55,9 +74,59 @@ export const EditorView: React.FC = () => {
     syncAllWithDrive,
   } = useAppStore();
 
+  const isPortrait = useIsPortrait();
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const programmaticScrollRef = useRef(false);
+
   const notebook = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const pageIndex = notebook ? Math.max(0, notebook.pages.findIndex((p) => p.id === activePageId)) : 0;
   const page = notebook?.pages[pageIndex] ?? null;
+
+  // Auto-fit page width cleanly beside the left rail when entering Portrait orientation on iPad
+  useEffect(() => {
+    if (!notebook || !page || notebook.type === 'whiteboard') return;
+    if (isPortrait) {
+      const availW = Math.max(280, window.innerWidth - 96);
+      if (page.width * editorZoom > availW + 4) {
+        setEditorZoom(Math.max(0.5, Number((availW / page.width).toFixed(2))));
+      }
+    }
+  }, [isPortrait, notebook?.id]);
+
+  // Track which page is centered in view while scrolling continuously up & down
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || !notebook || notebook.type === 'whiteboard') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (programmaticScrollRef.current) return;
+        let bestId: string | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            bestId = (entry.target as HTMLElement).dataset.pageId ?? null;
+          }
+        }
+        if (bestId && bestId !== useAppStore.getState().activePageId) {
+          setActivePage(bestId);
+        }
+      },
+      {
+        root,
+        threshold: [0.2, 0.4, 0.6, 0.8],
+      }
+    );
+
+    notebook.pages.forEach((p) => {
+      const el = pageRefs.current.get(p.id);
+      if (el) observer.observe(el);
+    });
+
+    return () => observer.disconnect();
+  }, [notebook?.id, notebook?.pages.length, setActivePage]);
 
   if (!notebook || !page) {
     return (
@@ -73,38 +142,50 @@ export const EditorView: React.FC = () => {
     );
   }
 
-  // Depend on historyVersion so undo/redo disabled state stays reactive
   const undoEnabled = historyVersion >= 0 && canUndo();
   const redoEnabled = historyVersion >= 0 && canRedo();
 
-  const jumpToPdfPage = (pdfPageNumber: number) => {
-    const target = notebook.pages.find((p) => p.pdfPageNumber === pdfPageNumber);
-    if (target) setActivePage(target.id);
+  const scrollToPage = (targetPageId: string) => {
+    setActivePage(targetPageId);
+    const el = pageRefs.current.get(targetPageId);
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, 650);
   };
 
-  const isVerticalDock = settings.toolbarDock === 'left' || settings.toolbarDock === 'right';
+  const jumpToPdfPage = (pdfPageNumber: number) => {
+    const target = notebook.pages.find((p) => p.pdfPageNumber === pdfPageNumber);
+    if (target) scrollToPage(target.id);
+  };
+
+  // Automatically dock tools on the LEFT edge in Portrait orientation to maximize writing space!
+  const effectiveDock = isPortrait ? 'left' : settings.toolbarDock;
+  const isVerticalDock = effectiveDock === 'left' || effectiveDock === 'right';
 
   return (
-    <div className="h-full w-full flex flex-col bg-[#E8ECF2] dark:bg-rt-dark overflow-hidden safe-top safe-bottom editor-no-select">
-      {/* Compact Deep-Navy Top Tab & Action Bar (Research Trail palette) */}
+    <div className="h-full w-full flex flex-col bg-[#E8E4DA] dark:bg-[#0D0F14] overflow-hidden safe-top safe-bottom editor-no-select">
+      {/* Compact Glassmorphic Top Tab & Action Bar */}
       {!presentationMode && (
-        <header className="shrink-0 bg-rt-navy dark:bg-rt-navy-dark text-[#EAF0F8] border-b border-white/10 z-40">
+        <header className="shrink-0 glass-panel border-b border-black/10 dark:border-white/10 z-40">
           <div className="px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2">
             {/* Left: Library + Undo/Redo */}
             <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={() => setView('library')}
-                className="px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 text-xs font-bold text-[#EAF0F8] hover:bg-white/10 transition"
+                className="px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold hover:bg-black/6 dark:hover:bg-white/10 transition"
                 title="Back to Library"
               >
-                <Home className="w-4 h-4 text-[#AFC2F8]" />
+                <Home className="w-4 h-4" />
                 <span className="hidden sm:inline">Library</span>
               </button>
-              <div className="w-px h-5 bg-white/15 mx-0.5" />
+              <div className="w-px h-5 bg-black/10 dark:bg-white/12 mx-0.5" />
               <button
                 onClick={undo}
                 disabled={!undoEnabled}
-                className="p-1.5 rounded-lg text-[#DCE4F0] hover:bg-white/10 disabled:opacity-30 transition"
+                className="p-1.5 rounded-lg hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30 transition"
                 title="Undo (2-finger tap / Ctrl+Z)"
               >
                 <Undo2 className="w-4 h-4" />
@@ -112,7 +193,7 @@ export const EditorView: React.FC = () => {
               <button
                 onClick={redo}
                 disabled={!redoEnabled}
-                className="p-1.5 rounded-lg text-[#DCE4F0] hover:bg-white/10 disabled:opacity-30 transition"
+                className="p-1.5 rounded-lg hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30 transition"
                 title="Redo (3-finger tap / Ctrl+Shift+Z)"
               >
                 <Redo2 className="w-4 h-4" />
@@ -129,10 +210,10 @@ export const EditorView: React.FC = () => {
                   <div
                     key={tid}
                     onClick={() => openNotebook(tid)}
-                    className={`group shrink-0 max-w-[190px] pl-3 pr-1.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition border ${
+                    className={`group shrink-0 max-w-[180px] pl-3 pr-1.5 py-1 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer transition border ${
                       active
-                        ? 'bg-white/15 border-white/20 text-white shadow-sm'
-                        : 'border-transparent text-[#BAC6D7] hover:bg-white/8 hover:text-white'
+                        ? 'bg-white dark:bg-studio-elevated border-black/10 dark:border-white/15 shadow-sm text-ink dark:text-white'
+                        : 'border-transparent text-ink-muted hover:bg-black/5 dark:hover:bg-white/8'
                     }`}
                   >
                     <span className="truncate">{nb.title}</span>
@@ -141,7 +222,7 @@ export const EditorView: React.FC = () => {
                         e.stopPropagation();
                         closeTab(tid);
                       }}
-                      className="p-0.5 rounded-full hover:bg-white/18 opacity-65 hover:opacity-100"
+                      className="p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/15 opacity-60 hover:opacity-100"
                       aria-label="Close tab"
                     >
                       <X className="w-3 h-3" />
@@ -151,7 +232,7 @@ export const EditorView: React.FC = () => {
               })}
               <button
                 onClick={() => setModal('new-notebook')}
-                className="shrink-0 p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white"
+                className="shrink-0 p-1.5 rounded-lg text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
                 title="New document tab"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -160,24 +241,24 @@ export const EditorView: React.FC = () => {
 
             {/* Right: Zoom, Sync, Export, Layers, Inspector, Present, Settings */}
             <div className="flex items-center gap-1 shrink-0">
-              <div className="hidden md:flex items-center bg-white/10 rounded-xl px-1">
+              <div className="hidden md:flex items-center bg-black/5 dark:bg-white/8 rounded-xl px-1">
                 <button
                   onClick={() => setEditorZoom(editorZoom - 0.15)}
-                  className="p-1.5 rounded-lg hover:bg-white/10"
+                  className="p-1.5 rounded-lg hover:bg-black/6"
                   title="Zoom out"
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={() => setEditorZoom(1)}
-                  className="px-1.5 font-mono text-[11px] font-semibold tabular-nums"
+                  className="px-1.5 text-[11px] font-semibold tabular-nums"
                   title="Reset zoom to 100%"
                 >
                   {Math.round(editorZoom * 100)}%
                 </button>
                 <button
                   onClick={() => setEditorZoom(editorZoom + 0.15)}
-                  className="p-1.5 rounded-lg hover:bg-white/10"
+                  className="p-1.5 rounded-lg hover:bg-black/6"
                   title="Zoom in"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
@@ -188,8 +269,8 @@ export const EditorView: React.FC = () => {
                 onClick={() => (driveAccessToken ? void syncAllWithDrive(false) : setModal('settings'))}
                 className={`p-1.5 rounded-lg transition ${
                   driveAccessToken
-                    ? 'text-[#7CCB9C] hover:bg-white/10'
-                    : 'text-[#BAC6D7] hover:bg-white/10'
+                    ? 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+                    : 'text-ink-muted hover:bg-black/6 dark:hover:bg-white/10'
                 }`}
                 title={driveAccessToken ? `Drive: ${syncStatus}` : 'Connect Google Drive'}
               >
@@ -202,7 +283,7 @@ export const EditorView: React.FC = () => {
 
               <button
                 onClick={() => setInspectorTab('layers')}
-                className="p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white"
+                className="p-1.5 rounded-lg text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
                 title="Layers"
               >
                 <Layers className="w-4 h-4" />
@@ -210,7 +291,7 @@ export const EditorView: React.FC = () => {
 
               <button
                 onClick={() => setModal('export')}
-                className="p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white"
+                className="p-1.5 rounded-lg text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
                 title="Export PDF / PNG / Backup"
               >
                 <Download className="w-4 h-4" />
@@ -218,7 +299,7 @@ export const EditorView: React.FC = () => {
 
               <button
                 onClick={() => setPresentationMode(true)}
-                className="hidden sm:block p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white"
+                className="hidden sm:block p-1.5 rounded-lg text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
                 title="Presentation / Fullscreen mode"
               >
                 <Maximize2 className="w-4 h-4" />
@@ -227,7 +308,7 @@ export const EditorView: React.FC = () => {
               <button
                 onClick={() => setInspectorOpen(!inspectorOpen)}
                 className={`p-1.5 rounded-lg transition ${
-                  inspectorOpen ? 'bg-[#AFC2F8] text-[#0F2342]' : 'text-[#BAC6D7] hover:bg-white/10 hover:text-white'
+                  inspectorOpen ? 'bg-studio-accent text-white' : 'text-ink-muted hover:bg-black/6 dark:hover:bg-white/10'
                 }`}
                 title="Toggle side drawer"
               >
@@ -236,7 +317,7 @@ export const EditorView: React.FC = () => {
 
               <button
                 onClick={() => setModal('settings')}
-                className="p-1.5 rounded-lg text-[#BAC6D7] hover:bg-white/10 hover:text-white"
+                className="p-1.5 rounded-lg text-ink-muted hover:bg-black/6 dark:hover:bg-white/10"
                 title="Settings"
               >
                 <Settings className="w-4 h-4" />
@@ -260,49 +341,125 @@ export const EditorView: React.FC = () => {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <div
           className={`flex-1 relative flex min-w-0 min-h-0 ${
-            settings.toolbarDock === 'left'
+            effectiveDock === 'left'
               ? 'flex-row'
-              : settings.toolbarDock === 'right'
+              : effectiveDock === 'right'
                 ? 'flex-row-reverse'
-                : settings.toolbarDock === 'bottom'
+                : effectiveDock === 'bottom'
                   ? 'flex-col-reverse'
                   : 'flex-col'
           }`}
         >
-          {/* Floating / Dockable Toolbar */}
+          {/* Floating / Dockable Single-Rail Toolbar (LEFT side in portrait automatically!) */}
           {!presentationMode && (
-            <div className={`shrink-0 ${isVerticalDock ? 'p-2 flex items-center' : 'pt-2 pb-1'}`}>
-              <Toolbar />
+            <div className={`shrink-0 z-30 ${isVerticalDock ? 'p-1.5 sm:p-2 flex items-start justify-center overflow-y-auto thin-scroll' : 'pt-2 pb-1'}`}>
+              <Toolbar dock={effectiveDock} />
             </div>
           )}
 
-          {/* Scrollable / Zoomable Canvas Viewport */}
-          <div className="flex-1 overflow-auto thin-scroll relative p-4 sm:p-6">
+          {/* Continuous Vertically Scrollable Pages Viewport (smooth iOS finger scroll in Pencil mode!) */}
+          <div
+            ref={scrollContainerRef}
+            className="flex-1 overflow-auto thin-scroll ios-scroll relative p-3 sm:p-6"
+          >
             <div
+              className="mx-auto flex flex-col items-center gap-6"
               style={{
-                width: `${page.width * editorZoom}px`,
-                height: `${page.height * editorZoom + (settings.showZoomWindow ? 200 : 80)}px`,
+                paddingBottom: settings.showZoomWindow ? '210px' : '96px',
+                minWidth: `${page.width * editorZoom}px`,
               }}
-              className="mx-auto relative"
             >
-              <CanvasStage
-                notebook={notebook}
-                page={page}
-                zoom={editorZoom}
-                onJumpToPdfPage={jumpToPdfPage}
-              />
+              {notebook.pages.map((p, idx) => {
+                const isActive = p.id === page.id;
+                // Keep heavy multi-canvas stages mounted within ±3 pages of the active page so huge PDFs stay silky fast on iPad
+                const shouldMountCanvas =
+                  notebook.type === 'whiteboard' ||
+                  notebook.pages.length <= 10 ||
+                  Math.abs(idx - pageIndex) <= 3;
+
+                return (
+                  <div
+                    key={p.id}
+                    data-page-id={p.id}
+                    ref={(el) => {
+                      if (el) pageRefs.current.set(p.id, el);
+                      else pageRefs.current.delete(p.id);
+                    }}
+                    className="relative flex flex-col items-center scroll-mt-4"
+                  >
+                    {/* Scaled page box */}
+                    <div
+                      style={{
+                        width: `${p.width * editorZoom}px`,
+                        height: `${p.height * editorZoom}px`,
+                      }}
+                      className={`relative transition-shadow ${
+                        isActive ? 'ring-2 ring-studio-accent/25 rounded-sm' : ''
+                      }`}
+                    >
+                      {shouldMountCanvas ? (
+                        <CanvasStage
+                          notebook={notebook}
+                          page={p}
+                          isActivePage={isActive}
+                          zoom={editorZoom}
+                          onActivatePage={() => setActivePage(p.id)}
+                          onJumpToPdfPage={jumpToPdfPage}
+                        />
+                      ) : (
+                        <div
+                          onClick={() => scrollToPage(p.id)}
+                          style={{
+                            width: `${p.width * editorZoom}px`,
+                            height: `${p.height * editorZoom}px`,
+                            backgroundColor: PAPER_THEMES[p.paperTheme]?.bg ?? '#FFFFFF',
+                          }}
+                          className="shadow-paper rounded-sm flex items-center justify-center text-sm text-ink-subtle cursor-pointer"
+                        >
+                          Page {idx + 1}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Subtle page divider label */}
+                    {notebook.type !== 'whiteboard' && (
+                      <div className="mt-2 px-2.5 py-0.5 rounded-full bg-black/6 dark:bg-white/8 text-[10.5px] font-medium text-ink-subtle tabular-nums">
+                        {p.title ? `${idx + 1} · ${p.title}` : `Page ${idx + 1} of ${notebook.pages.length}`}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Quick Add Page Card right at the bottom of the vertical scroll! */}
+              {notebook.type !== 'whiteboard' && (
+                <button
+                  onClick={() => {
+                    const last = notebook.pages[notebook.pages.length - 1];
+                    addPage(last?.id);
+                    setTimeout(() => {
+                      const updatedNb = useAppStore.getState().notebooks.find((n) => n.id === notebook.id);
+                      const created = updatedNb?.pages[updatedNb.pages.length - 1];
+                      if (created) scrollToPage(created.id);
+                    }, 80);
+                  }}
+                  className="px-5 py-2.5 rounded-full border border-dashed border-black/20 dark:border-white/20 bg-white/60 dark:bg-studio-surface/60 hover:bg-white dark:hover:bg-studio-surface text-xs font-semibold text-ink-muted hover:text-studio-accent flex items-center gap-1.5 transition"
+                >
+                  <FilePlus2 className="w-4 h-4" /> Add Page {notebook.pages.length + 1}
+                </button>
+              )}
             </div>
           </div>
 
           {/* Close-up Zoom Writing Window */}
           {!presentationMode && <ZoomWindow page={page} />}
 
-          {/* Quiet Floating Bottom Status Pill (Page switcher & quick add page) */}
+          {/* Quiet Floating Bottom Status Pill */}
           {!presentationMode && settings.showStatusPill && !settings.showZoomWindow && (
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 glass-panel border border-black/10 dark:border-white/12 rounded-full px-2 py-1 shadow-toolbar flex items-center gap-1.5 text-xs">
               <button
                 onClick={() => {
-                  if (pageIndex > 0) setActivePage(notebook.pages[pageIndex - 1].id);
+                  if (pageIndex > 0) scrollToPage(notebook.pages[pageIndex - 1].id);
                 }}
                 disabled={pageIndex === 0}
                 className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
@@ -320,7 +477,7 @@ export const EditorView: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  if (pageIndex < notebook.pages.length - 1) setActivePage(notebook.pages[pageIndex + 1].id);
+                  if (pageIndex < notebook.pages.length - 1) scrollToPage(notebook.pages[pageIndex + 1].id);
                 }}
                 disabled={pageIndex >= notebook.pages.length - 1}
                 className="p-1 rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-30"
@@ -331,7 +488,14 @@ export const EditorView: React.FC = () => {
                 <>
                   <div className="w-px h-4 bg-black/10 dark:bg-white/12" />
                   <button
-                    onClick={() => addPage(page.id)}
+                    onClick={() => {
+                      addPage(page.id);
+                      setTimeout(() => {
+                        const updatedNb = useAppStore.getState().notebooks.find((n) => n.id === notebook.id);
+                        const activeId = useAppStore.getState().activePageId;
+                        if (updatedNb && activeId) scrollToPage(activeId);
+                      }, 80);
+                    }}
                     className="px-2 py-0.5 rounded-full hover:bg-black/6 dark:hover:bg-white/10 font-semibold flex items-center gap-1 text-studio-accent"
                     title="Add page after current"
                   >
