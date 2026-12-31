@@ -149,7 +149,8 @@ export async function renderPdfPageToCanvas(
   dpr: number,
   options?: { cacheKey?: string; signal?: AbortSignal }
 ) {
-  const bucketDpr = dpr <= 1.15 ? 1 : dpr <= 1.65 ? 1.5 : 2;
+  const bucketDpr =
+    dpr <= 1.15 ? 1 : dpr <= 1.65 ? 1.5 : dpr <= 2.25 ? 2 : Math.min(dpr, Math.floor(dpr * 2) / 2);
   const cacheId = options?.cacheKey ? `${options.cacheKey}|${pageNumber}|${targetWidth}x${targetHeight}|${bucketDpr}` : null;
 
   if (cacheId) {

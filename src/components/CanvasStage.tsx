@@ -213,20 +213,27 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
-  // Multi-touch gesture tracking (2-finger tap undo, 3-finger tap redo, pinch zoom)
+  // Multi-touch gesture tracking (2-finger tap undo, 3-finger tap redo)
   const activeTouchesRef = useRef<Map<number, { x: number; y: number; startTime: number }>>(new Map());
   const touchPeakCountRef = useRef(0);
   const touchMovedRef = useRef(false);
   const touchCancelledRef = useRef(false);
-  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
+  // Debounce zoom so pinching stays smooth, then re-rasterize vector ink & PDF crisply up to 600%
+  const [settledZoom, setSettledZoom] = useState(zoom);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettledZoom(zoom), 140);
+    return () => window.clearTimeout(t);
+  }, [zoom]);
+
   // Cap backing canvas area safely under iPadOS Safari's ~16.7M pixel limit so large whiteboards never render blank!
   const MAX_CANVAS_PIXELS = 15_000_000;
-  const rawDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const baseDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const targetDpr = Math.max(baseDpr, baseDpr * Math.min(settledZoom, 3));
   const pageArea = Math.max(1, page.width * page.height);
-  const dpr = Math.min(rawDpr, Math.sqrt(MAX_CANVAS_PIXELS / pageArea));
+  const dpr = Math.min(targetDpr, Math.sqrt(MAX_CANVAS_PIXELS / pageArea));
   const canvasW = Math.round(page.width * dpr);
   const canvasH = Math.round(page.height * dpr);
 
@@ -237,10 +244,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const abortCtrl = new AbortController();
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
-    // Lower PDF decode DPR slightly for smooth scrolling (1.5x at normal zoom looks razor-sharp & decodes ~2.8x faster than 2.5x!)
+    // Decode PDFs at 1.5x during normal scrolling, then sharpen up to dpr after zooming in
     const bgDpr =
       notebook.pdfAssetKey && page.pdfPageNumber
-        ? Math.min(dpr, isActivePage ? (zoom > 1.25 ? 2 : 1.5) : 1.25)
+        ? Math.min(dpr, isActivePage ? (settledZoom > 1.25 ? dpr : 1.5) : 1.25)
         : dpr;
     canvas.width = Math.max(1, Math.round(page.width * bgDpr));
     canvas.height = Math.max(1, Math.round(page.height * bgDpr));
@@ -281,7 +288,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       abortCtrl.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [notebook.pdfAssetKey, page.pdfPageNumber, page.template, page.paperTheme, page.width, page.height, dpr, isActivePage, zoom > 1.25]);
+  }, [notebook.pdfAssetKey, page.pdfPageNumber, page.template, page.paperTheme, page.width, page.height, dpr, isActivePage, settledZoom > 1.25]);
 
   // 2. Render Committed Ink & Shapes Layer
   useEffect(() => {
@@ -571,16 +578,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       e.preventDefault();
     };
 
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
-        pinchStartRef.current = null;
-      }
-    };
-
     canvas.addEventListener('touchstart', onTouchStart, { passive: false });
     canvas.addEventListener('touchmove', onTouchMove, { passive: false });
-    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
-    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
     canvas.addEventListener('contextmenu', blockSelection, { passive: false });
     stage.addEventListener('selectstart', blockSelection, { passive: false });
     stage.addEventListener('contextmenu', blockSelection, { passive: false });
@@ -588,8 +587,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => {
       canvas.removeEventListener('touchstart', onTouchStart);
       canvas.removeEventListener('touchmove', onTouchMove);
-      canvas.removeEventListener('touchend', onTouchEnd);
-      canvas.removeEventListener('touchcancel', onTouchEnd);
       canvas.removeEventListener('contextmenu', blockSelection);
       stage.removeEventListener('selectstart', blockSelection);
       stage.removeEventListener('contextmenu', blockSelection);
@@ -1262,7 +1259,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (cancelled) touchCancelledRef.current = true;
       const rec = activeTouchesRef.current.get(e.pointerId);
       activeTouchesRef.current.delete(e.pointerId);
-      if (activeTouchesRef.current.size < 2) pinchStartRef.current = null;
       if (activeTouchesRef.current.size === 0 && rec && Date.now() - lastPenTimeRef.current > 800) {
         const elapsed = Date.now() - rec.startTime;
         // Never treat a cancelled touch (scroll/pinch gesture handoff on iPadOS) as a 2/3-finger tap Undo/Redo!
@@ -1780,7 +1776,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       snapshotted = true;
                     }
                     const { dx, dy } = toPageDelta(ev.clientX - startX, ev.clientY - startY);
-                    updateImage(im.id, { x: origX + dx, y: origY + dy });
+                    const margin = 32;
+                    updateImage(im.id, {
+                      x: Math.max(margin - im.width, Math.min(page.width - margin, origX + dx)),
+                      y: Math.max(margin - im.height, Math.min(page.height - margin, origY + dy)),
+                    });
                   };
                   const onUp = () => {
                     window.removeEventListener('pointermove', onMove);
@@ -1871,7 +1871,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     snapshotted = true;
                   }
                   const { dx, dy } = toPageDelta(ev.clientX - startX, ev.clientY - startY);
-                  updateText(t.id, { x: ox + dx, y: oy + dy });
+                  const margin = 32;
+                  updateText(t.id, {
+                    x: Math.max(margin - t.width, Math.min(page.width - margin, ox + dx)),
+                    y: Math.max(margin - t.height, Math.min(page.height - margin, oy + dy)),
+                  });
                 };
                 const onUp = () => {
                   window.removeEventListener('pointermove', onMove);
@@ -2223,7 +2227,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       )}
 
       {/* Digital Rotatable Ruler */}
-      {isActivePage && <RulerOverlay zoom={zoom} rotation={page.rotation} />}
+      {isActivePage && (
+        <RulerOverlay
+          zoom={zoom}
+          rotation={page.rotation}
+          pageWidth={page.width}
+          pageHeight={page.height}
+        />
+      )}
     </div>
   );
 };

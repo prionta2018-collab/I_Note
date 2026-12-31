@@ -640,7 +640,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActivePage: (pageId) => set({ activePageId: pageId, selection: EMPTY_SELECTION }),
-  setEditorZoom: (z) => set({ editorZoom: Math.max(0.35, Math.min(4, Number(z.toFixed(2)))) }),
+  setEditorZoom: (z) => set({ editorZoom: Math.max(0.35, Math.min(6, Number(z.toFixed(2)))) }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
   setInspectorTab: (tab) => set({ inspectorTab: tab, inspectorOpen: true }),
   setPresentationMode: (on) => set({ presentationMode: on }),
@@ -1740,26 +1740,45 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   moveSelectionBy: (dx, dy) => {
-    const sel = get().selection;
+    const { selection: sel, activeNotebookId, activePageId, notebooks } = get();
+    const nb = notebooks.find((n) => n.id === activeNotebookId);
+    const page = nb?.pages.find((p) => p.id === activePageId);
+    if (!page) return;
+
+    let cdx = dx;
+    let cdy = dy;
+    if (sel.bounds) {
+      const margin = 32;
+      const minX = margin - sel.bounds.width;
+      const maxX = page.width - margin;
+      const minY = margin - sel.bounds.height;
+      const maxY = page.height - margin;
+      const clampedX = Math.max(minX, Math.min(maxX, sel.bounds.x + dx));
+      const clampedY = Math.max(minY, Math.min(maxY, sel.bounds.y + dy));
+      cdx = clampedX - sel.bounds.x;
+      cdy = clampedY - sel.bounds.y;
+    }
+    if (cdx === 0 && cdy === 0) return;
+
     get().mutateActivePage((p) => {
       p.strokes.forEach((s) => {
-        if (sel.strokeIds.includes(s.id)) s.points.forEach((pt) => { pt.x += dx; pt.y += dy; });
+        if (sel.strokeIds.includes(s.id)) s.points.forEach((pt) => { pt.x += cdx; pt.y += cdy; });
       });
       p.shapes.forEach((s) => {
-        if (sel.shapeIds.includes(s.id)) { s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy; }
+        if (sel.shapeIds.includes(s.id)) { s.x1 += cdx; s.y1 += cdy; s.x2 += cdx; s.y2 += cdy; }
       });
       p.texts.forEach((t) => {
-        if (sel.textIds.includes(t.id)) { t.x += dx; t.y += dy; }
+        if (sel.textIds.includes(t.id)) { t.x += cdx; t.y += cdy; }
       });
       p.images.forEach((i) => {
-        if (sel.imageIds.includes(i.id)) { i.x += dx; i.y += dy; }
+        if (sel.imageIds.includes(i.id)) { i.x += cdx; i.y += cdy; }
       });
       p.tapes.forEach((t) => {
-        if (sel.tapeIds.includes(t.id)) { t.x += dx; t.y += dy; }
+        if (sel.tapeIds.includes(t.id)) { t.x += cdx; t.y += cdy; }
       });
     }, false);
     if (sel.bounds) {
-      set({ selection: { ...sel, bounds: { ...sel.bounds, x: sel.bounds.x + dx, y: sel.bounds.y + dy } } });
+      set({ selection: { ...sel, bounds: { ...sel.bounds, x: sel.bounds.x + cdx, y: sel.bounds.y + cdy } } });
     }
   },
 

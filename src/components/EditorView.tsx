@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -99,6 +99,24 @@ export const EditorView: React.FC = () => {
   const [goToOpen, setGoToOpen] = useState(false);
   const [goToValue, setGoToValue] = useState('');
 
+  const pendingZoomScrollRef = useRef<{
+    contentX: number;
+    contentY: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+
+  // Apply focal-point scroll AFTER React commits the new zoomed page dimensions
+  useLayoutEffect(() => {
+    const target = pendingZoomScrollRef.current;
+    const el = scrollContainerRef.current;
+    if (!target || !el) return;
+    pendingZoomScrollRef.current = null;
+    const rect = el.getBoundingClientRect();
+    el.scrollLeft = Math.max(0, target.contentX * editorZoom - (target.clientX - rect.left));
+    el.scrollTop = Math.max(0, target.contentY * editorZoom - (target.clientY - rect.top));
+  }, [editorZoom]);
+
   // Unified 2-finger pinch-to-zoom + desktop Ctrl/Cmd+Wheel zoom anchored to the pointer midpoint
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -120,26 +138,13 @@ export const EditorView: React.FC = () => {
       midY: number;
     } | null = null;
 
-    const applyAnchoredZoom = (
-      nextZoom: number,
-      clientX: number,
-      clientY: number,
-      contentX: number,
-      contentY: number
-    ) => {
-      const clamped = Math.max(0.35, Math.min(4, Number(nextZoom.toFixed(2))));
-      setEditorZoom(clamped);
-      const rect = el.getBoundingClientRect();
-      el.scrollLeft = Math.max(0, contentX * clamped - (clientX - rect.left));
-      el.scrollTop = Math.max(0, contentY * clamped - (clientY - rect.top));
-    };
-
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 2 && !hasStylus(e)) {
         e.preventDefault();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        if (dist < 24) return;
         const midX = (t0.clientX + t1.clientX) / 2;
         const midY = (t0.clientY + t1.clientY) / 2;
         const rect = el.getBoundingClientRect();
@@ -160,19 +165,29 @@ export const EditorView: React.FC = () => {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length !== 2 || !pinch || pinch.dist <= 10 || hasStylus(e)) return;
+      if (e.touches.length !== 2 || !pinch || hasStylus(e)) return;
       e.preventDefault();
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-      pinch.pendingZoom = pinch.zoom * (dist / pinch.dist);
+      // Smooth damped pinch curve prevents sudden 97% -> 187% spikes
+      const ratio = Math.pow(Math.max(0.2, dist / pinch.dist), 0.72);
+      pinch.pendingZoom = pinch.zoom * ratio;
       pinch.midX = (t0.clientX + t1.clientX) / 2;
       pinch.midY = (t0.clientY + t1.clientY) / 2;
       if (pinch.rafId === null) {
         pinch.rafId = requestAnimationFrame(() => {
           if (!pinch) return;
           pinch.rafId = null;
-          applyAnchoredZoom(pinch.pendingZoom, pinch.midX, pinch.midY, pinch.contentX, pinch.contentY);
+          const clamped = Math.max(0.35, Math.min(6, Number(pinch.pendingZoom.toFixed(2))));
+          if (clamped === editorZoomRef.current) return;
+          pendingZoomScrollRef.current = {
+            contentX: pinch.contentX,
+            contentY: pinch.contentY,
+            clientX: pinch.midX,
+            clientY: pinch.midY,
+          };
+          setEditorZoom(clamped);
         });
       }
     };
@@ -189,10 +204,15 @@ export const EditorView: React.FC = () => {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const z = editorZoomRef.current;
-      const contentX = (el.scrollLeft + e.clientX - rect.left) / z;
-      const contentY = (el.scrollTop + e.clientY - rect.top) / z;
-      const factor = Math.exp(-e.deltaY * 0.0025);
-      applyAnchoredZoom(z * factor, e.clientX, e.clientY, contentX, contentY);
+      const clamped = Math.max(0.35, Math.min(6, Number((z * Math.exp(-e.deltaY * 0.002)).toFixed(2))));
+      if (clamped === z) return;
+      pendingZoomScrollRef.current = {
+        contentX: (el.scrollLeft + e.clientX - rect.left) / z,
+        contentY: (el.scrollTop + e.clientY - rect.top) / z,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      };
+      setEditorZoom(clamped);
     };
 
     const preventGesture = (e: Event) => e.preventDefault();

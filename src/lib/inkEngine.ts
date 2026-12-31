@@ -426,29 +426,52 @@ export function recognizeShape(
 ): ShapeObject | null {
   if (points.length < 4) return null;
 
+  // Trim only stationary trailing micro-jitter collected while holding the stylus still
+  // (never chop moving arc points from a fast-drawn circle, square, or triangle!)
+  const rawLast = points[points.length - 1];
+  let trimEnd = points.length;
+  while (trimEnd > 4) {
+    const prev = points[trimEnd - 2];
+    if (Math.hypot(prev.x - rawLast.x, prev.y - rawLast.y) <= 6 && rawLast.time - prev.time <= 900) {
+      trimEnd--;
+    } else {
+      break;
+    }
+  }
+  const pts = trimEnd >= 4 ? points.slice(0, trimEnd) : points;
+
   let minX = Infinity,
     minY = Infinity,
     maxX = -Infinity,
     maxY = -Infinity,
-    pathLen = 0;
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i];
+    cleanLen = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
     if (p.y > maxY) maxY = p.y;
     if (i > 0) {
-      pathLen += Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y);
+      cleanLen += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
     }
   }
   const w = maxX - minX;
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
-  if (diag < 24 || pathLen < 20) return null;
+  if (diag < 24 || cleanLen < 20) return null;
 
-  const first = points[0];
-  const last = points[points.length - 1];
+  const first = pts[0];
+  const last = pts[pts.length - 1];
   const chord = Math.hypot(last.x - first.x, last.y - first.y);
+  let maxPerp = 0;
+  if (chord > 1) {
+    for (let i = 1; i < pts.length; i++) {
+      const perp =
+        Math.abs((last.y - first.y) * pts[i].x - (last.x - first.x) * pts[i].y + last.x * first.y - last.y * first.x) /
+        chord;
+      if (perp > maxPerp) maxPerp = perp;
+    }
+  }
 
   const build = (kind: ShapeKind, x1: number, y1: number, x2: number, y2: number): ShapeObject => ({
     id: makeId('shp'),
@@ -466,8 +489,8 @@ export function recognizeShape(
     createdAt: Date.now(),
   });
 
-  // 1. Straight line check (snap nearly horizontal/vertical lines cleanly)
-  if (chord / pathLen > 0.9) {
+  // 1. Straight line check: perpendicular straightness + forgiving ratio for natural handwriting
+  if (chord >= 24 && cleanLen > 0 && chord / cleanLen > 0.8 && maxPerp / chord < 0.12) {
     let x2 = last.x;
     let y2 = last.y;
     const angle = Math.abs((Math.atan2(y2 - first.y, x2 - first.x) * 180) / Math.PI);
@@ -476,8 +499,8 @@ export function recognizeShape(
     return build('line', first.x, first.y, x2, y2);
   }
 
-  // Only recognize closed shapes when start and end meet loosely
-  if (chord > diag * 0.42) {
+  // Only recognize closed shapes when start and end actually meet cleanly
+  if (chord > diag * 0.28) {
     return null;
   }
 
@@ -488,7 +511,7 @@ export function recognizeShape(
   const ry = Math.max(1, h / 2);
   let ellipseErr = 0;
   let rectErr = 0;
-  for (const p of points) {
+  for (const p of pts) {
     const nr = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
     ellipseErr += Math.abs(nr - 1);
 
@@ -500,28 +523,28 @@ export function recognizeShape(
     );
     rectErr += distEdge / Math.max(rx, ry);
   }
-  ellipseErr /= points.length;
-  rectErr /= points.length;
+  ellipseErr /= pts.length;
+  rectErr /= pts.length;
 
   // 3. Test triangle via corner density in top/bottom halves
-  const topPts = points.filter((p) => p.y < minY + h * 0.3).length / points.length;
-  const botPts = points.filter((p) => p.y > minY + h * 0.7).length / points.length;
+  const topPts = pts.filter((p) => p.y < minY + h * 0.3).length / pts.length;
+  const botPts = pts.filter((p) => p.y > minY + h * 0.7).length / pts.length;
   const isLikelyTriangle = topPts < 0.22 && botPts > 0.32 && rectErr > 0.14;
 
   if (rectErr < 0.15 && rectErr < ellipseErr * 0.92) {
     // Check if diamond (few points near the 4 bounding corners)
-    const cornerHits = points.filter((p) => {
+    const cornerHits = pts.filter((p) => {
       const nearX = Math.abs(p.x - minX) < w * 0.18 || Math.abs(maxX - p.x) < w * 0.18;
       const nearY = Math.abs(p.y - minY) < h * 0.18 || Math.abs(maxY - p.y) < h * 0.18;
       return nearX && nearY;
     }).length;
-    if (cornerHits / points.length < 0.04) {
+    if (cornerHits / pts.length < 0.04) {
       return build('diamond', minX, minY, maxX, maxY);
     }
     return build('rect', minX, minY, maxX, maxY);
   }
 
-  if (ellipseErr < 0.2) {
+  if (ellipseErr < 0.18) {
     // Snap near-circles to true circles
     if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.18) {
       const r = (rx + ry) / 2;
@@ -534,12 +557,11 @@ export function recognizeShape(
     return build('triangle', minX, minY, maxX, maxY);
   }
 
-  // Fallback check: corner proximity for rectangle
-  if (rectErr < 0.22) {
+  if (rectErr < 0.2) {
     return build('rect', minX, minY, maxX, maxY);
   }
 
-  return build('ellipse', minX, minY, maxX, maxY);
+  return null; // Never force sloppy strokes into a false circle
 }
 
 /** Distance from point to segment */
