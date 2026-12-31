@@ -99,46 +99,117 @@ export const EditorView: React.FC = () => {
   const [goToOpen, setGoToOpen] = useState(false);
   const [goToValue, setGoToValue] = useState('');
 
-  // Unified 2-finger pinch-to-zoom attached to the ENTIRE scroll viewport so left, center, AND right sides zoom equally!
+  // Unified 2-finger pinch-to-zoom + desktop Ctrl/Cmd+Wheel zoom anchored to the pointer midpoint
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    let pinchStart: { dist: number; zoom: number } | null = null;
+
+    const hasStylus = (e: TouchEvent) =>
+      Array.from(e.touches).some(
+        (t) => (t as Touch & { touchType?: string }).touchType === 'stylus'
+      );
+
+    let pinch: {
+      dist: number;
+      zoom: number;
+      contentX: number;
+      contentY: number;
+      rafId: number | null;
+      pendingZoom: number;
+      midX: number;
+      midY: number;
+    } | null = null;
+
+    const applyAnchoredZoom = (
+      nextZoom: number,
+      clientX: number,
+      clientY: number,
+      contentX: number,
+      contentY: number
+    ) => {
+      const clamped = Math.max(0.35, Math.min(4, Number(nextZoom.toFixed(2))));
+      setEditorZoom(clamped);
+      const rect = el.getBoundingClientRect();
+      el.scrollLeft = Math.max(0, contentX * clamped - (clientX - rect.left));
+      el.scrollTop = Math.max(0, contentY * clamped - (clientY - rect.top));
+    };
+
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
+      if (e.touches.length === 2 && !hasStylus(e)) {
         e.preventDefault();
-        const d = Math.hypot(
-          e.touches[1].clientX - e.touches[0].clientX,
-          e.touches[1].clientY - e.touches[0].clientY
-        );
-        pinchStart = { dist: d, zoom: editorZoomRef.current };
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        const rect = el.getBoundingClientRect();
+        const z = editorZoomRef.current;
+        pinch = {
+          dist,
+          zoom: z,
+          contentX: (el.scrollLeft + midX - rect.left) / z,
+          contentY: (el.scrollTop + midY - rect.top) / z,
+          rafId: null,
+          pendingZoom: z,
+          midX,
+          midY,
+        };
+      } else if (hasStylus(e)) {
+        pinch = null;
       }
     };
+
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && pinchStart && pinchStart.dist > 10) {
-        e.preventDefault();
-        const d = Math.hypot(
-          e.touches[1].clientX - e.touches[0].clientX,
-          e.touches[1].clientY - e.touches[0].clientY
-        );
-        setEditorZoom(pinchStart.zoom * (d / pinchStart.dist));
+      if (e.touches.length !== 2 || !pinch || pinch.dist <= 10 || hasStylus(e)) return;
+      e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      pinch.pendingZoom = pinch.zoom * (dist / pinch.dist);
+      pinch.midX = (t0.clientX + t1.clientX) / 2;
+      pinch.midY = (t0.clientY + t1.clientY) / 2;
+      if (pinch.rafId === null) {
+        pinch.rafId = requestAnimationFrame(() => {
+          if (!pinch) return;
+          pinch.rafId = null;
+          applyAnchoredZoom(pinch.pendingZoom, pinch.midX, pinch.midY, pinch.contentX, pinch.contentY);
+        });
       }
     };
+
     const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) pinchStart = null;
+      if (e.touches.length < 2) {
+        if (pinch?.rafId !== null && pinch?.rafId !== undefined) cancelAnimationFrame(pinch.rafId);
+        pinch = null;
+      }
     };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const z = editorZoomRef.current;
+      const contentX = (el.scrollLeft + e.clientX - rect.left) / z;
+      const contentY = (el.scrollTop + e.clientY - rect.top) / z;
+      const factor = Math.exp(-e.deltaY * 0.0025);
+      applyAnchoredZoom(z * factor, e.clientX, e.clientY, contentX, contentY);
+    };
+
     const preventGesture = (e: Event) => e.preventDefault();
     el.addEventListener('touchstart', onTouchStart, { passive: false });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('gesturestart', preventGesture, { passive: false });
     el.addEventListener('gesturechange', preventGesture, { passive: false });
     return () => {
+      if (pinch?.rafId !== null && pinch?.rafId !== undefined) cancelAnimationFrame(pinch.rafId);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', preventGesture);
       el.removeEventListener('gesturechange', preventGesture);
     };

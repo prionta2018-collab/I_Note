@@ -78,7 +78,7 @@ export function smoothPoint(
   return {
     x: prev.x + (next.x - prev.x) * alpha,
     y: prev.y + (next.y - prev.y) * alpha,
-    pressure: prev.pressure + (next.pressure - prev.pressure) * 0.45,
+    pressure: next.pressure,
     tiltX: next.tiltX,
     tiltY: next.tiltY,
     time: next.time,
@@ -172,7 +172,14 @@ export function renderStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, isAc
       const p0 = pts[i - 1];
       const p1 = pts[i];
       const tiltBoost = Math.min(2.2, 1 + Math.hypot(p1.tiltX ?? 0, p1.tiltY ?? 0) / 55);
-      const pr = stroke.useVelocity ? 0.55 : Math.max(0.25, p1.pressure);
+      let pr: number;
+      if (stroke.useVelocity) {
+        const dt = Math.max(6, p1.time - p0.time);
+        const velocity = Math.hypot(p1.x - p0.x, p1.y - p0.y) / dt;
+        pr = Math.max(0.28, Math.min(0.82, 0.76 - velocity * 0.26));
+      } else {
+        pr = Math.max(0.25, p1.pressure);
+      }
       ctx.lineWidth = stroke.size * (0.65 + pr * 0.55) * tiltBoost;
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);

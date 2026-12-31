@@ -981,11 +981,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
       if (count === 2 && !tools.pencilOnlyMode) {
         cancelLongPress();
-        const pts = Array.from(activeTouchesRef.current.values());
-        pinchStartRef.current = {
-          dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
-          zoom,
-        };
         liveStrokeRef.current = null;
         activeDrawingPointerIdRef.current = null;
         drawLiveOverlay();
@@ -1104,11 +1099,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     const isHl = tools.activeTool === 'highlighter';
     const initialUseVelocity =
-      tools.pencilInputMode === 'velocity'
+      e.pointerType !== 'pen'
         ? true
-        : tools.pencilInputMode === 'pressure'
-          ? false
-          : detectedNoPressureRef.current ?? false;
+        : tools.pencilInputMode === 'velocity'
+          ? true
+          : tools.pencilInputMode === 'pressure'
+            ? false
+            : detectedNoPressureRef.current ?? false;
     snappedShapeRef.current = null;
     snapAnchorRef.current = { x: startPt.x, y: startPt.y };
     liveStrokeRef.current = {
@@ -1144,12 +1141,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 10) touchMovedRef.current = true;
       activeTouchesRef.current.set(e.pointerId, { ...prev, x: e.clientX, y: e.clientY });
 
-      if (activeTouchesRef.current.size === 2 && pinchStartRef.current && !tools.pencilOnlyMode) {
-        const pts = Array.from(activeTouchesRef.current.values());
-        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        if (pinchStartRef.current.dist > 10) {
-          setEditorZoom(pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist));
-        }
+      if (activeTouchesRef.current.size === 2 && !tools.pencilOnlyMode) {
+        // EditorView handles unified anchored pinch-zoom; avoid duplicate zoom writes here
         return;
       }
       if (tools.pencilOnlyMode) return;
@@ -1163,7 +1156,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const pt = toPagePoint(e.clientX, e.clientY, e.pressure, e.tiltX, e.tiltY, e.timeStamp || Date.now());
 
     if (tools.activeTool === 'eraser') {
-      const isDown = e.buttons > 0 || e.pointerType === 'touch' || (e.pointerType === 'pen' && e.pressure > 0);
+      const isDown = activeDrawingPointerIdRef.current === e.pointerId;
       updateEraserCursor({ x: pt.x, y: pt.y, down: isDown });
       if (isDown) {
         runEraserAt(pt.x, pt.y);
@@ -1216,8 +1209,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       }
     }
 
-    // Auto-detect Apple Pencil USB-C flat pressure only ONCE after enough samples so thickness never jumps mid-stroke!
+    // Auto-detect Apple Pencil USB-C flat pressure ONLY on real pen events so mouse/finger strokes never poison stylus mode!
     if (
+      e.pointerType === 'pen' &&
       stroke.kind !== 'highlighter' &&
       tools.pencilInputMode === 'auto' &&
       detectedNoPressureRef.current === null &&
@@ -2182,7 +2176,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           onDuplicate={duplicateSelection}
           onDelete={deleteSelection}
           onToggleResize={() => setResizeMode((v) => !v)}
-          onApplyStyle={(patch) => updateSelectionStyle(patch)}
+          onApplyStyle={(patch, recordHistory = true) => updateSelectionStyle(patch, recordHistory)}
+          onBeforeStyleDrag={pushActiveHistorySnapshot}
           onRotate={(deg) => {
             pushActiveHistorySnapshot();
             rotateSelectionBy(deg);
@@ -2228,7 +2223,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       )}
 
       {/* Digital Rotatable Ruler */}
-      {isActivePage && <RulerOverlay zoom={zoom} />}
+      {isActivePage && <RulerOverlay zoom={zoom} rotation={page.rotation} />}
     </div>
   );
 };

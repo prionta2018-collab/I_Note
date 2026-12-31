@@ -447,7 +447,7 @@ interface AppState {
   clearSelectionClipboard: () => void;
   moveSelectionToPage: (targetPageId: string) => void;
   recolorSelection: (color: string) => void;
-  updateSelectionStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }) => void;
+  updateSelectionStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }, recordHistory?: boolean) => void;
   duplicateSelection: () => void;
   groupSelection: () => void;
   bringSelectionToFront: () => void;
@@ -1518,7 +1518,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  updateSelectionStyle: (patch) => {
+  updateSelectionStyle: (patch, recordHistory = true) => {
     const sel = get().selection;
     get().mutateActivePage((p) => {
       p.strokes.forEach((s) => {
@@ -1539,7 +1539,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (patch.color !== undefined) t.color = patch.color;
         if (patch.size !== undefined) t.fontSize = Math.max(10, Math.min(72, Math.round(patch.size * 4.5)));
       });
-    });
+    }, recordHistory);
   },
 
   duplicateSelection: () => {

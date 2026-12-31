@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { RotateCw, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
-export const RulerOverlay: React.FC<{ zoom: number }> = ({ zoom }) => {
+export const RulerOverlay: React.FC<{ zoom: number; rotation?: number }> = ({ zoom, rotation = 0 }) => {
   const { settings, ruler, setRuler, updateSettings } = useAppStore();
   const dragRef = useRef<{
     mode: 'move' | 'rotate';
@@ -33,9 +33,12 @@ export const RulerOverlay: React.FC<{ zoom: number }> = ({ zoom }) => {
     e.stopPropagation();
     const d = dragRef.current;
     if (d.mode === 'move') {
+      const rad = (-rotation * Math.PI) / 180;
+      const dx = (e.clientX - d.startX) / zoom;
+      const dy = (e.clientY - d.startY) / zoom;
       setRuler({
-        x: d.origX + (e.clientX - d.startX) / zoom,
-        y: d.origY + (e.clientY - d.startY) / zoom,
+        x: d.origX + dx * Math.cos(rad) - dy * Math.sin(rad),
+        y: d.origY + dx * Math.sin(rad) + dy * Math.cos(rad),
       });
     } else {
       const delta = (e.clientY - d.startY) * 0.45 + (e.clientX - d.startX) * 0.25;

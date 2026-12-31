@@ -38,7 +38,8 @@ interface SelectionContextMenuProps {
   onDuplicate: () => void;
   onDelete: () => void;
   onToggleResize: () => void;
-  onApplyStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }) => void;
+  onApplyStyle: (patch: { color?: string; size?: number; opacity?: number; dashed?: boolean }, recordHistory?: boolean) => void;
+  onBeforeStyleDrag: () => void;
   onRotate: (deltaDeg: number) => void;
   onTakeScreenshot: () => void;
   onSaveSticker: () => void;
@@ -65,6 +66,7 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
   onDelete,
   onToggleResize,
   onApplyStyle,
+  onBeforeStyleDrag,
   onRotate,
   onTakeScreenshot,
   onSaveSticker,
@@ -220,10 +222,11 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
                 max={16}
                 step={0.5}
                 value={styleSize}
+                onPointerDown={onBeforeStyleDrag}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setStyleSize(v);
-                  onApplyStyle({ size: v });
+                  onApplyStyle({ size: v }, false);
                 }}
                 className="w-full accent-blue-500"
               />
@@ -239,10 +242,11 @@ export const SelectionContextMenu: React.FC<SelectionContextMenuProps> = ({
                 max={1}
                 step={0.05}
                 value={styleOpacity}
+                onPointerDown={onBeforeStyleDrag}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setStyleOpacity(v);
-                  onApplyStyle({ opacity: v });
+                  onApplyStyle({ opacity: v }, false);
                 }}
                 className="w-full accent-blue-500"
               />
